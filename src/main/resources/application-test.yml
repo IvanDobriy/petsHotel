@@ -1,0 +1,4 @@
+# Connection details are supplied by the PostgreSQL Testcontainer via @ServiceConnection.
+spring:
+  flyway:
+    enabled: true

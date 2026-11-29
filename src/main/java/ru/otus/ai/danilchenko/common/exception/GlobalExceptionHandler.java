@@ -1,0 +1,75 @@
+package ru.otus.ai.danilchenko.common.exception;
+
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.ServletWebRequest;
+import org.springframework.web.context.request.WebRequest;
+import org.springframework.web.method.annotation.HandlerMethodValidationException;
+import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
+
+@Slf4j
+@RestControllerAdvice
+public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
+    @Override
+    protected ResponseEntity<Object> handleMethodArgumentNotValid(MethodArgumentNotValidException ex,
+            HttpHeaders headers, HttpStatusCode status, WebRequest request) {
+        Map<String, String> errors = new LinkedHashMap<>();
+        ex.getBindingResult().getFieldErrors().forEach(error ->
+                errors.putIfAbsent(error.getField(), error.getDefaultMessage()));
+        return new ResponseEntity<>(error(status, "Validation failed", request, errors), headers, status);
+    }
+
+    @Override
+    protected ResponseEntity<Object> handleHandlerMethodValidationException(HandlerMethodValidationException ex,
+            HttpHeaders headers, HttpStatusCode status, WebRequest request) {
+        Map<String, String> errors = new LinkedHashMap<>();
+        ex.getAllValidationResults().forEach(result -> result.getResolvableErrors().forEach(message ->
+                errors.putIfAbsent(result.getMethodParameter().getParameterName(), message.getDefaultMessage())));
+        return new ResponseEntity<>(error(status, "Validation failed", request, errors), headers, status);
+    }
+
+    @Override
+    protected ResponseEntity<Object> createResponseEntity(Object body, HttpHeaders headers,
+            HttpStatusCode status, WebRequest request) {
+        return new ResponseEntity<>(error(status, HttpStatus.valueOf(status.value()).getReasonPhrase(),
+                request, Map.of()), headers, status);
+    }
+
+    @ExceptionHandler(NotFoundException.class)
+    ResponseEntity<ErrorResponse> notFound(NotFoundException ex, WebRequest request) {
+        return response(HttpStatus.NOT_FOUND, ex.getMessage(), request);
+    }
+
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    ResponseEntity<ErrorResponse> conflict(DataIntegrityViolationException ex, WebRequest request) {
+        String message = ex instanceof DuplicateKeyException ? "Email already exists" : "Data integrity conflict";
+        return response(HttpStatus.CONFLICT, message, request);
+    }
+
+    @ExceptionHandler(Exception.class)
+    ResponseEntity<ErrorResponse> unexpected(Exception ex, WebRequest request) {
+        log.error("Unexpected request failure", ex);
+        return response(HttpStatus.INTERNAL_SERVER_ERROR, "Internal server error", request);
+    }
+
+    private ResponseEntity<ErrorResponse> response(HttpStatus status, String message, WebRequest request) {
+        return ResponseEntity.status(status).body(error(status, message, request, Map.of()));
+    }
+
+    private ErrorResponse error(HttpStatusCode status, String message, WebRequest request,
+                                Map<String, String> errors) {
+        String path = ((ServletWebRequest) request).getRequest().getRequestURI();
+        return new ErrorResponse(Instant.now(), status.value(), message, path, errors);
+    }
+}
