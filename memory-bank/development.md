@@ -16,3 +16,5 @@
 После запуска приложение доступно на порту 8080. Swagger UI расположен по пути `/swagger-ui.html`, спецификация OpenAPI — `/v3/api-docs`, состояние приложения — `/actuator/health`.
 
 Для проверки приложения целиком выполните `./gradlew build`. Testcontainers 1.20.4 использует версию Docker API, указанную в `src/test/resources/docker-java.properties`. Шрифты в runtime-образе нужны Apache POI для расчёта ширины колонок XLSX.
+
+Для вызовов от имени сотрудника перед запуском задайте `PETSHOTEL_STAFF_LOGIN` и `PETSHOTEL_STAFF_PASSWORD_HASH` (BCrypt). Compose передаёт обе переменные приложению. Пример получения токена и оплаты есть в [README](../README.md).

@@ -74,6 +74,16 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         return response(HttpStatus.CONFLICT, message, request);
     }
 
+    @ExceptionHandler(org.springframework.security.access.AccessDeniedException.class)
+    ResponseEntity<ErrorResponse> accessDenied(WebRequest request) {
+        return response(HttpStatus.FORBIDDEN, "Access denied", request);
+    }
+
+    @ExceptionHandler(org.springframework.security.authentication.BadCredentialsException.class)
+    ResponseEntity<ErrorResponse> badCredentials(WebRequest request) {
+        return response(HttpStatus.UNAUTHORIZED, "Invalid credentials", request);
+    }
+
     @ExceptionHandler(Exception.class)
     ResponseEntity<ErrorResponse> unexpected(Exception ex, WebRequest request) {
         log.error("Unexpected request failure", ex);

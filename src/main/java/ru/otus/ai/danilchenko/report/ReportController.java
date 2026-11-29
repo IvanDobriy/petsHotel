@@ -3,6 +3,7 @@ package ru.otus.ai.danilchenko.report;
 import java.time.LocalDate;
 import java.util.List;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -25,6 +26,7 @@ import ru.otus.ai.danilchenko.report.excel.*;
 @RestController
 @RequestMapping("/api/v1/reports")
 @Tag(name = "Reports")
+@SecurityRequirement(name = "bearer")
 @RequiredArgsConstructor
 public class ReportController {
     public static final String XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";

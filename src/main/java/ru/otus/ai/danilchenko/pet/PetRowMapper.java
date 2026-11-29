@@ -11,6 +11,7 @@ public class PetRowMapper implements RowMapper<Pet> {
     public Pet mapRow(ResultSet rs, int rowNum) throws SQLException {
         return new Pet(
                 rs.getLong("id"),
+                rs.getObject("owner_id", Long.class),
                 rs.getString("owner_name"),
                 rs.getString("owner_phone"),
                 rs.getString("name"),

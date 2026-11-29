@@ -15,6 +15,10 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.http.MediaType;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import ru.otus.ai.danilchenko.auth.Actor;
 import org.springframework.test.web.servlet.ResultActions;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -23,6 +27,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.hasItems;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @SpringBootTest
@@ -42,9 +47,12 @@ class PetHotelApiTest {
 
     @Test
     void managesBookingAndExportsReports() throws Exception {
-        long pet = createId("/pets", """
-                {"ownerName":"Test Owner","ownerPhone":"+70000000200","name":"Test Pet","species":"CAT"}
+        long owner = createId("/owners", """
+                {"name":"Test Owner","phone":"+70000000200","email":"integration@example.test","password":"integration-pass"}
                 """);
+        long pet = createId("/pets", """
+                {"ownerId":%d,"name":"Test Pet","species":"CAT"}
+                """.formatted(owner));
         long room = createId("/rooms", """
                 {"code":"T-01","type":"COMFORT","capacity":2,"dailyPrice":100.50}
                 """);
@@ -58,23 +66,23 @@ class PetHotelApiTest {
         var location = created.getHeader("Location");
         postJson("/bookings", request).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.message").value("Room is already booked for these dates"));
-        mvc.perform(post(location + "/check-in")).andExpect(status().isConflict());
-        mvc.perform(delete(API + "/pets/" + pet)).andExpect(status().isConflict());
+        perform(post(location + "/check-in")).andExpect(status().isConflict());
+        perform(delete(API + "/pets/" + pet)).andExpect(status().isConflict());
 
-        mvc.perform(post(location + "/confirm")).andExpect(status().isOk())
+        perform(post(location + "/confirm")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("CONFIRMED"));
-        mvc.perform(post(location + "/check-in")).andExpect(status().isOk())
+        perform(post(location + "/check-in")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("CHECKED_IN"));
-        mvc.perform(post(location + "/check-out")).andExpect(status().isOk())
+        perform(post(location + "/check-out")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("CHECKED_OUT"));
-        mvc.perform(delete(API + "/pets/" + pet)).andExpect(status().isConflict());
+        perform(delete(API + "/pets/" + pet)).andExpect(status().isConflict());
 
         String period = "?from=" + from.plusDays(1) + "&to=" + to;
         String occupancy = REPORTS + "/occupancy" + period;
-        var data = json.readTree(mvc.perform(get(occupancy).accept(MediaType.APPLICATION_JSON))
+        var data = json.readTree(perform(get(occupancy).accept(MediaType.APPLICATION_JSON))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.bookedRoomNights").value(2))
                 .andReturn().getResponse().getContentAsByteArray());
-        var file = mvc.perform(get(occupancy)).andExpect(status().isOk())
+        var file = perform(get(occupancy)).andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsByteArray();
         try (var workbook = new XSSFWorkbook(new ByteArrayInputStream(file))) {
             var row = workbook.getSheet("Occupancy").getRow(3);
@@ -82,21 +90,21 @@ class PetHotelApiTest {
             assertThat(row.getCell(5).getNumericCellValue()).isEqualTo(data.get("occupancyPercent").asDouble());
         }
 
-        mvc.perform(get(REPORTS + "/revenue" + period + "&format=json")).andExpect(status().isOk())
+        perform(get(REPORTS + "/revenue" + period + "&format=json")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalRevenue").value(301.50));
-        mvc.perform(get(REPORTS + "/bookings/status-summary" + period + "&format=json"))
+        perform(get(REPORTS + "/bookings/status-summary" + period + "&format=json"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.countsByStatus.CHECKED_OUT").value(1));
-        mvc.perform(get(REPORTS + "/pets/" + pet + "/history" + period + "&format=json"))
+        perform(get(REPORTS + "/pets/" + pet + "/history" + period + "&format=json"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.totalSpent").value(301.50));
-        mvc.perform(get(REPORTS + "/rooms/utilization" + period + "&format=json&size=1"))
+        perform(get(REPORTS + "/rooms/utilization" + period + "&format=json&size=1"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.content.length()").value(1))
                 .andExpect(jsonPath("$.content[0].bookedNights").value(0))
                 .andExpect(jsonPath("$.totalPages").value(5));
-        mvc.perform(get(REPORTS + "/rooms/utilization" + period + "&format=json&page=4&size=1"))
+        perform(get(REPORTS + "/rooms/utilization" + period + "&format=json&page=4&size=1"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.content[0].bookedNights").value(2));
-        mvc.perform(get(REPORTS + "/pets/9999/history" + period + "&format=json"))
+        perform(get(REPORTS + "/pets/9999/history" + period + "&format=json"))
                 .andExpect(status().isNotFound());
-        mvc.perform(get(REPORTS + "/occupancy?from=" + to + "&to=" + to.plusDays(1) + "&format=json"))
+        perform(get(REPORTS + "/occupancy?from=" + to + "&to=" + to.plusDays(1) + "&format=json"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.bookedRoomNights").value(0));
     }
 
@@ -117,10 +125,10 @@ class PetHotelApiTest {
         }
 
         postJson("/bookings", bookingBody(2, room, to, to.plusDays(1))).andExpect(status().isCreated());
-        mvc.perform(get(API + "/rooms/active").param("type", "LUX")).andExpect(status().isOk())
+        perform(get(API + "/rooms/active").param("type", "LUX")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalElements").value(2));
-        mvc.perform(delete(API + "/rooms/" + room)).andExpect(status().isNoContent());
-        mvc.perform(get(API + "/rooms/active").param("type", "LUX")).andExpect(status().isOk())
+        perform(delete(API + "/rooms/" + room)).andExpect(status().isNoContent());
+        perform(get(API + "/rooms/active").param("type", "LUX")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalElements").value(1));
         postJson("/bookings", bookingBody(1, room, to.plusDays(1), to.plusDays(2)))
                 .andExpect(status().isNotFound());
@@ -128,7 +136,7 @@ class PetHotelApiTest {
 
     @Test
     void exposesOpenApiForHotelAndReportEndpoints() throws Exception {
-        mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+        perform(get("/v3/api-docs")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.paths.*.*.tags[*]", hasItems("Pets", "Rooms", "Bookings", "Reports")))
                 .andExpect(jsonPath("$['paths']['/api/v1/reports/occupancy']['get']['responses']['200']['content']"
                         + "['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']['schema']['format']")
@@ -146,8 +154,15 @@ class PetHotelApiTest {
                 """.formatted(pet, room, from, to);
     }
 
+    private ResultActions perform(MockHttpServletRequestBuilder request) throws Exception {
+        var staff = UsernamePasswordAuthenticationToken.authenticated(
+                new Actor(Actor.Role.STAFF, "test-staff", null), null,
+                java.util.List.of(new SimpleGrantedAuthority("ROLE_STAFF")));
+        return mvc.perform(request.with(authentication(staff)));
+    }
+
     private ResultActions postJson(String path, String body) throws Exception {
-        return mvc.perform(post(API + path).contentType(MediaType.APPLICATION_JSON).content(body));
+        return perform(post(API + path).contentType(MediaType.APPLICATION_JSON).content(body));
     }
 
     private long createId(String path, String body) throws Exception {

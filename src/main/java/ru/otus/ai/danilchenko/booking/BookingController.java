@@ -1,6 +1,8 @@
 package ru.otus.ai.danilchenko.booking;
 
+import java.util.List;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -17,6 +19,7 @@ import ru.otus.ai.danilchenko.booking.dto.BookingResponse;
 @RestController
 @RequestMapping("/api/v1/bookings")
 @Tag(name = "Bookings")
+@SecurityRequirement(name = "bearer")
 @RequiredArgsConstructor
 public class BookingController {
     private final BookingService service;
@@ -106,7 +109,16 @@ public class BookingController {
     @ApiResponse(responseCode = "200", description = "Success")
     @ApiResponse(responseCode = "404", description = "Not found")
     @ApiResponse(responseCode = "409", description = "Conflict")
-    public BookingResponse cancel(@PathVariable long id) {
-        return service.cancel(id);
+    public BookingResponse cancel(@PathVariable long id, @Valid @RequestBody(required = false) Cancellation body) {
+        return service.cancel(id, body == null ? null : body.reason());
+    }
+
+    @GetMapping("/{id}/status-history")
+    @Operation(summary = "Read the chronological status history")
+    public List<BookingStatusEvent> history(@PathVariable long id) {
+        return service.statusHistory(id);
+    }
+
+    public record Cancellation(@jakarta.validation.constraints.Size(max = 500) String reason) {
     }
 }

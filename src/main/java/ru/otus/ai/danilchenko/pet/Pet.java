@@ -5,6 +5,7 @@ import java.time.LocalDate;
 
 public record Pet(
         Long id,
+        Long ownerId,
         String ownerName,
         String ownerPhone,
         String name,

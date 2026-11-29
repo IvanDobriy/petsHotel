@@ -1,0 +1,262 @@
+package ru.otus.ai.danilchenko.wallet;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.time.LocalDate;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+@SpringBootTest
+@AutoConfigureMockMvc
+@ActiveProfiles("test")
+@Testcontainers
+class WalletApiTest {
+    private static final String API = "/api/v1";
+    private static final String PASSWORD = "integration-password";
+    private static final String STAFF_HASH = new BCryptPasswordEncoder(4).encode(PASSWORD);
+
+    @Container
+    @ServiceConnection
+    static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine");
+
+    @DynamicPropertySource
+    static void credentials(DynamicPropertyRegistry properties) {
+        properties.add("PETSHOTEL_STAFF_LOGIN", () -> "test-staff");
+        properties.add("PETSHOTEL_STAFF_PASSWORD_HASH", () -> STAFF_HASH);
+    }
+
+    @Autowired MockMvc mvc;
+    @Autowired ObjectMapper json;
+    @Autowired JdbcTemplate jdbc;
+
+    @Test
+    void auditsStatusChangesPaymentsAndRefunds() throws Exception {
+        var staff = login("STAFF", "test-staff");
+        long owner = owner(staff, "flow");
+        long other = owner(staff, "other");
+        var buyer = login("OWNER", "flow@example.test");
+        var otherToken = login("OWNER", "other@example.test");
+        String wallet = "/owners/" + owner + "/wallet";
+
+        mvc.perform(get(API + wallet)).andExpect(status().isUnauthorized());
+        perform(get(API + wallet), otherToken).andExpect(status().isForbidden());
+        call(post(API + wallet + "/top-ups"), buyer, "unauthorized", """
+                {"amount":200}
+                """).andExpect(status().isForbidden());
+        call(post(API + "/pets"), staff, null, """
+                {"name":"Unlinked","species":"DOG"}
+                """).andExpect(status().isBadRequest()).andExpect(jsonPath("$.fieldErrors.ownerId").exists());
+        call(put(API + "/pets/1/owner"), staff, null, """
+                {"ownerId":%d}
+                """.formatted(owner)).andExpect(status().isOk()).andExpect(jsonPath("$.ownerId").value(owner));
+        call(put(API + "/pets/1/owner"), staff, null, """
+                {"ownerId":%d}
+                """.formatted(other)).andExpect(status().isConflict());
+        long pet = pet(staff, owner, "Fido");
+        long otherPet = pet(staff, other, "Other Fido");
+        long bookedService = service(staff, "Walk", true);
+        long standalone = service(staff, "Groom", false);
+        mvc.perform(get(API + "/services")).andExpect(status().isOk());
+
+        var date = LocalDate.now().plusDays(2);
+        long booking = id(call(post(API + "/bookings"), staff, null, """
+                {"petId":%d,"roomId":1,"checkIn":"%s","checkOut":"%s"}
+                """.formatted(pet, date, date.plusDays(2))).andExpect(status().isCreated()));
+        String bookingUrl = API + "/bookings/" + booking;
+        perform(post(bookingUrl + "/check-in"), staff).andExpect(status().isConflict());
+        perform(post(bookingUrl + "/confirm"), buyer).andExpect(status().isForbidden());
+        perform(post(bookingUrl + "/confirm"), staff).andExpect(status().isOk());
+        call(post(bookingUrl + "/cancel"), staff, null, """
+                {"reason":"Owner changed plans"}
+                """).andExpect(status().isOk());
+        perform(get(bookingUrl + "/status-history"), buyer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(3))
+                .andExpect(jsonPath("$[0].newStatus").value("CREATED"))
+                .andExpect(jsonPath("$[1].previousStatus").value("CREATED"))
+                .andExpect(jsonPath("$[2].actorId").value("test-staff"))
+                .andExpect(jsonPath("$[2].reason").value("Owner changed plans"));
+        perform(get(bookingUrl + "/status-history"), otherToken).andExpect(status().isForbidden());
+
+        var noBooking = payment(standalone, pet, null);
+        call(post(API + wallet + "/payments"), buyer, "first", noBooking).andExpect(status().isConflict());
+        call(post(API + wallet + "/top-ups"), staff, "top", """
+                {"amount":300}
+                """).andExpect(status().isOk()).andExpect(jsonPath("$.balanceAfter").value(300))
+                .andExpect(jsonPath("$.actorRole").value("STAFF"));
+        call(post(API + wallet + "/payments"), buyer, "needs-booking", payment(bookedService, pet, null))
+                .andExpect(status().isBadRequest());
+        call(post(API + wallet + "/payments"), buyer, "wrong-pet", payment(standalone, otherPet, null))
+                .andExpect(status().isForbidden());
+        call(post(API + wallet + "/payments"), buyer, "first", noBooking).andExpect(status().isOk());
+        String booked = payment(bookedService, pet, booking);
+        long paid = id(call(post(API + wallet + "/payments"), buyer, "booked", booked)
+                .andExpect(status().isOk()).andExpect(jsonPath("$.balanceAfter").value(100))
+                .andExpect(jsonPath("$.actorId").value(Long.toString(owner))));
+        call(put(API + "/services/" + bookedService), staff, null, """
+                {"name":"New walk","description":"Edited","price":250,"currency":"RUB","active":false,"bookingRequired":true}
+                """).andExpect(status().isOk());
+        assertThat(id(call(post(API + wallet + "/payments"), buyer, "booked", booked)
+                .andExpect(status().isOk()).andExpect(jsonPath("$.serviceName").value("Walk")))).isEqualTo(paid);
+        call(post(API + wallet + "/payments"), buyer, "booked", noBooking).andExpect(status().isConflict());
+
+        String refunds = API + wallet + "/payments/" + paid + "/refunds";
+        call(post(refunds), staff, "part", """
+                {"amount":30}
+                """).andExpect(status().isOk()).andExpect(jsonPath("$.balanceAfter").value(130));
+        call(post(refunds), staff, "too-much", """
+                {"amount":71}
+                """).andExpect(status().isConflict());
+        perform(post(refunds).header("Idempotency-Key", "rest"), staff).andExpect(status().isOk())
+                .andExpect(jsonPath("$.amount").value(70)).andExpect(jsonPath("$.balanceAfter").value(200));
+        perform(post(refunds).header("Idempotency-Key", "rest"), staff).andExpect(status().isOk())
+                .andExpect(jsonPath("$.amount").value(70));
+        perform(get(bookingUrl + "/payments"), buyer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(3)).andExpect(jsonPath("$[1].paymentId").value(paid));
+        perform(get(bookingUrl + "/payments"), otherToken).andExpect(status().isForbidden());
+        perform(get(API + wallet + "/transactions").param("size", "2"), buyer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(2)).andExpect(jsonPath("$.totalElements").value(5));
+    }
+
+    @Test
+    void serializesConcurrentChargesAndRefunds() throws Exception {
+        var staff = login("STAFF", "test-staff");
+        long owner = owner(staff, "race");
+        var token = login("OWNER", "race@example.test");
+        long pet = pet(staff, owner, "Race Pet");
+        long service = service(staff, "Race Service", false);
+        String wallet = API + "/owners/" + owner + "/wallet";
+        call(post(wallet + "/top-ups"), staff, "fund", """
+                {"amount":100}
+                """).andExpect(status().isOk());
+        String body = payment(service, pet, null);
+
+        var purchases = race(
+                () -> call(post(wallet + "/payments"), token, "first", body),
+                () -> call(post(wallet + "/payments"), token, "second", body));
+        assertThat(purchases).containsExactlyInAnyOrder(200, 409);
+        String result = perform(get(wallet + "/transactions"), token).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        long payment = json.readTree(result).path("content").get(0).path("id").asLong();
+        perform(get(wallet), token).andExpect(jsonPath("$.balance").value(0));
+
+        var refunds = race(
+                () -> call(post(wallet + "/payments/" + payment + "/refunds"), staff, "return-one", "{\"amount\":60}"),
+                () -> call(post(wallet + "/payments/" + payment + "/refunds"), staff, "return-two", "{\"amount\":60}"));
+        assertThat(refunds).containsExactlyInAnyOrder(200, 409);
+        perform(get(wallet), token).andExpect(jsonPath("$.balance").value(60));
+    }
+
+    @Test
+    void migratesExistingPetsAndBookingsWithoutInventingHistory() {
+        String schema = "legacy_upgrade";
+        Flyway.configure().dataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())
+                .schemas(schema).target("7").load().migrate();
+        jdbc.update("""
+                INSERT INTO legacy_upgrade.bookings(pet_id, room_id, check_in, check_out, status, total_price)
+                VALUES (1, 1, DATE '2026-01-01', DATE '2026-01-02', 'CHECKED_OUT', 900)
+                """);
+        Flyway.configure().dataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())
+                .schemas(schema).load().migrate();
+
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM legacy_upgrade.pets WHERE owner_id IS NULL", Long.class))
+                .isEqualTo(3);
+        assertThat(jdbc.queryForObject("SELECT owner_name FROM legacy_upgrade.pets WHERE id = 1", String.class))
+                .isEqualTo("Anna");
+        assertThat(jdbc.queryForObject("SELECT status FROM legacy_upgrade.bookings WHERE id = 1", String.class))
+                .isEqualTo("CHECKED_OUT");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM legacy_upgrade.booking_status_events", Long.class)).isZero();
+    }
+
+    private int[] race(java.util.concurrent.Callable<ResultActions> first,
+                       java.util.concurrent.Callable<ResultActions> second) throws Exception {
+        var start = new CountDownLatch(1);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var a = executor.submit(() -> {
+                start.await();
+                return first.call().andReturn().getResponse().getStatus();
+            });
+            var b = executor.submit(() -> {
+                start.await();
+                return second.call().andReturn().getResponse().getStatus();
+            });
+            start.countDown();
+            return new int[]{a.get(15, TimeUnit.SECONDS), b.get(15, TimeUnit.SECONDS)};
+        }
+    }
+
+    private String login(String role, String login) throws Exception {
+        return response(call(post(API + "/auth/token"), null, null, """
+                {"role":"%s","login":"%s","password":"%s"}
+                """.formatted(role, login, PASSWORD)).andExpect(status().isOk())).path("token").asText();
+    }
+
+    private long owner(String staff, String name) throws Exception {
+        return id(call(post(API + "/owners"), staff, null, """
+                {"name":"%s","phone":"+79990000000","email":"%s@example.test","password":"%s"}
+                """.formatted(name, name, PASSWORD)).andExpect(status().isCreated()));
+    }
+
+    private long pet(String staff, long owner, String name) throws Exception {
+        return id(call(post(API + "/pets"), staff, null, """
+                {"ownerId":%d,"name":"%s","species":"DOG"}
+                """.formatted(owner, name)).andExpect(status().isCreated()));
+    }
+
+    private long service(String staff, String name, boolean bookingRequired) throws Exception {
+        return id(call(post(API + "/services"), staff, null, """
+                {"name":"%s","description":"Test service","price":100,"currency":"RUB","active":true,"bookingRequired":%s}
+                """.formatted(name, bookingRequired)).andExpect(status().isCreated()));
+    }
+
+    private String payment(long service, long pet, Long booking) {
+        return """
+                {"serviceId":%d,"petId":%d,"bookingId":%s}
+                """.formatted(service, pet, booking);
+    }
+
+    private long id(ResultActions result) throws Exception {
+        return response(result).path("id").asLong();
+    }
+
+    private JsonNode response(ResultActions result) throws Exception {
+        return json.readTree(result.andReturn().getResponse().getContentAsByteArray());
+    }
+
+    private ResultActions call(MockHttpServletRequestBuilder request, String token, String key, String body) throws Exception {
+        if (key != null) {
+            request.header("Idempotency-Key", key);
+        }
+        return perform(request.contentType(MediaType.APPLICATION_JSON).content(body), token);
+    }
+
+    private ResultActions perform(MockHttpServletRequestBuilder request, String token) throws Exception {
+        if (token != null) {
+            request.header(HttpHeaders.AUTHORIZATION, "Bearer " + token);
+        }
+        return mvc.perform(request);
+    }
+}

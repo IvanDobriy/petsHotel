@@ -47,27 +47,7 @@ docker compose up --build
 | GET, POST | `/users` | Список и создание пользователей из исходного шаблона |
 | GET, PUT, DELETE | `/users/{id}` | Получение, обновление и удаление пользователя |
 
-Примеры запросов. Подставьте идентификаторы из ответов POST и будущие даты бронирования.
-
-```bash
-api=http://localhost:8080/api/v1
-curl -i -X POST "$api/pets" -H 'Content-Type: application/json' \
-  -d '{"ownerName":"Anna","ownerPhone":"+70000000901","name":"Mila","species":"CAT"}'
-curl "$api/pets/1"
-curl -X PUT "$api/pets/1" -H 'Content-Type: application/json' \
-  -d '{"ownerName":"Anna","ownerPhone":"+70000000001","name":"Mila","species":"CAT","notes":"Dry food"}'
-curl -i -X DELETE "$api/pets/3"
-curl -i -X POST "$api/rooms" -H 'Content-Type: application/json' \
-  -d '{"code":"D-01","type":"COMFORT","capacity":2,"dailyPrice":1500.00}'
-curl "$api/rooms/active?type=COMFORT"
-curl -i -X POST "$api/bookings" -H 'Content-Type: application/json' \
-  -d '{"petId":1,"roomId":1,"checkIn":"2027-01-10","checkOut":"2027-01-13"}'
-curl -X POST "$api/bookings/1/confirm"
-curl -X POST "$api/bookings/1/check-in"
-curl -X POST "$api/bookings/1/check-out"
-# Для другой брони в статусе CREATED или CONFIRMED:
-curl -X POST "$api/bookings/2/cancel"
-```
+Пример создания питомца с владельцем и бронирования приведён в разделе «Сквозной пример».
 
 ### Правила бронирования
 
@@ -93,6 +73,89 @@ CREATED ------- confirm ------> CONFIRMED ---- check-in ----> CHECKED_IN
 }
 ```
 
+## Владельцы, услуги и кошельки
+
+Учётная запись владельца создаётся вместе с карточкой и пустым кошельком. Для входа используется email владельца. Сотрудник использует отдельный логин, который задаётся при запуске. API возвращает Bearer-токен на один час. В Swagger UI вставьте токен в **Authorize**.
+
+Перед запуском задайте переменные сотрудника. Команда `htpasswd` интерактивно запросит пароль и выдаст BCrypt-хеш.
+
+```bash
+export PETSHOTEL_STAFF_LOGIN=hotel-staff
+export PETSHOTEL_STAFF_PASSWORD_HASH="$(htpasswd -nBC 12 "$PETSHOTEL_STAFF_LOGIN" | cut -d: -f2-)"
+```
+
+Compose передаёт эти переменные приложению. Без них вход сотрудника недоступен. При использовании вне localhost передавайте токены и пароли через HTTPS.
+
+| Метод | Путь | Доступ и операция |
+| --- | --- | --- |
+| POST | `/auth/token` | Получить токен по `role`, `login` и `password` |
+| POST | `/owners` | Сотрудник создаёт владельца, учётную запись и кошелёк |
+| GET | `/owners/{ownerId}` | Сотрудник читает карточку владельца |
+| PUT | `/pets/{id}/owner` | Сотрудник привязывает питомца, у которого ещё нет владельца |
+| GET | `/services` | Список доступных услуг |
+| POST, PUT | `/services`, `/services/{id}` | Сотрудник создаёт и меняет услуги |
+| GET | `/owners/{ownerId}/wallet` | Владелец своего кошелька или сотрудник получает баланс |
+| GET | `/owners/{ownerId}/wallet/transactions` | Владелец своего кошелька или сотрудник читает журнал |
+| POST | `/owners/{ownerId}/wallet/top-ups` | Сотрудник регистрирует пополнение |
+| POST | `/owners/{ownerId}/wallet/payments` | Владелец оплачивает услугу своего питомца |
+| POST | `/owners/{ownerId}/wallet/payments/{paymentId}/refunds` | Сотрудник возвращает указанную сумму или весь остаток |
+| GET | `/bookings/{id}/status-history`, `/bookings/{id}/payments` | Владелец питомца или сотрудник читает историю своей брони |
+
+Новые питомцы создаются с `ownerId`. При создании имя и телефон берутся из карточки владельца. Питомцы из V1–V7 сохраняют старые контактные данные и могут быть привязаны сотрудником. Создание и изменение брони доступны сотруднику. При отмене можно передать `{"reason":"…"}`; возврат оформляется отдельно. Просмотр питомцев и отчёты доступны сотруднику. Список вольеров и каталог услуг доступны без токена.
+
+Для денежных POST-запросов передавайте `Idempotency-Key`. Повтор с теми же параметрами вернёт исходную операцию, включая баланс сразу после неё. Повтор с другими параметрами вернёт 409. Цена услуги берётся из каталога и сохраняется в журнале. По умолчанию кошелёк создаётся в RUB; можно указать другую валюту при создании владельца. Пополнение регистрирует сотрудник, шлюз внешних платежей не подключён.
+
+### Сквозной пример
+
+Для разбора ответов понадобится `jq`. Используйте свободные email и даты в тестовой базе.
+
+```bash
+api=http://localhost:8080/api/v1
+read -rsp 'Пароль сотрудника: ' STAFF_PASSWORD; echo
+read -rsp 'Пароль нового владельца (от 12 символов): ' OWNER_PASSWORD; echo
+login() {
+  jq -nc --arg role "$1" --arg login "$2" --arg password "$3" '{role:$role,login:$login,password:$password}' |
+    curl -fsS -H 'Content-Type: application/json' -d @- "$api/auth/token" | jq -er .token
+}
+STAFF_TOKEN=$(login STAFF "$PETSHOTEL_STAFF_LOGIN" "$STAFF_PASSWORD")
+staff=(-H "Authorization: Bearer $STAFF_TOKEN" -H 'Content-Type: application/json')
+
+email=owner-demo@example.test
+owner=$(jq -nc --arg email "$email" --arg password "$OWNER_PASSWORD" \
+  '{name:"Anna",phone:"+79990000421",email:$email,password:$password}' |
+  curl -fsS "${staff[@]}" -d @- "$api/owners" | jq -er .id)
+OWNER_TOKEN=$(login OWNER "$email" "$OWNER_PASSWORD")
+buyer=(-H "Authorization: Bearer $OWNER_TOKEN" -H 'Content-Type: application/json')
+unset STAFF_PASSWORD OWNER_PASSWORD
+
+pet=$(curl -fsS "${staff[@]}" -d "{\"ownerId\":$owner,\"name\":\"Mila\",\"species\":\"CAT\"}" "$api/pets" | jq -er .id)
+# Для существующего непривязанного питомца вместо создания:
+# curl -fsS "${staff[@]}" -X PUT -d "{\"ownerId\":$owner}" "$api/pets/1/owner"
+
+service=$(curl -fsS "${staff[@]}" -d \
+  '{"name":"Уход","description":"Уход во время проживания","price":250,"currency":"RUB","active":true,"bookingRequired":true}' \
+  "$api/services" | jq -er .id)
+curl -fsS "$api/services"
+
+check_in=$(date -I -d '+2 days')
+check_out=$(date -I -d '+4 days')
+booking=$(jq -nc --argjson pet "$pet" --arg from "$check_in" --arg to "$check_out" \
+  '{petId:$pet,roomId:1,checkIn:$from,checkOut:$to}' |
+  curl -fsS "${staff[@]}" -d @- "$api/bookings" | jq -er .id)
+curl -fsS "${staff[@]}" -X POST "$api/bookings/$booking/confirm"
+
+wallet="$api/owners/$owner/wallet"
+curl -fsS "${staff[@]}" -H 'Idempotency-Key: demo-credit-1' -d '{"amount":1000}' "$wallet/top-ups"
+payment=$(jq -nc --argjson pet "$pet" --argjson service "$service" --argjson booking "$booking" \
+  '{petId:$pet,serviceId:$service,bookingId:$booking}' |
+  curl -fsS "${buyer[@]}" -H 'Idempotency-Key: demo-pay-1' -d @- "$wallet/payments" | jq -er .id)
+curl -fsS "${staff[@]}" -H 'Idempotency-Key: demo-refund-1' -d '{"amount":75}' "$wallet/payments/$payment/refunds"
+curl -fsS "${buyer[@]}" "$wallet"
+curl -fsS "${buyer[@]}" "$wallet/transactions?page=0&size=20"
+curl -fsS "${buyer[@]}" "$api/bookings/$booking/status-history"
+curl -fsS "${buyer[@]}" "$api/bookings/$booking/payments"
+```
+
 ## Отчёты
 
 Префикс — `/api/v1/reports`. Каждый запрос принимает `from` и `to` в формате `YYYY-MM-DD`. Период `[from, to)` включает начало и исключает конец. Ночи считаются внутри периода, а выручка включает полную стоимость пересекающихся броней по правилам отчёта.
@@ -106,9 +169,9 @@ CREATED ------- confirm ------> CONFIRMED ---- check-in ----> CHECKED_IN
 | `/rooms/utilization?page=0&size=20` | Использование вольеров по страницам | XLSX |
 
 ```bash
-curl -OJ 'http://localhost:8080/api/v1/reports/occupancy?from=2027-01-01&to=2027-02-01'
-curl 'http://localhost:8080/api/v1/reports/revenue?from=2027-01-01&to=2027-02-01&format=json'
-curl -H 'Accept: application/json' \
+curl -H "Authorization: Bearer $STAFF_TOKEN" -OJ 'http://localhost:8080/api/v1/reports/occupancy?from=2027-01-01&to=2027-02-01'
+curl -H "Authorization: Bearer $STAFF_TOKEN" 'http://localhost:8080/api/v1/reports/revenue?from=2027-01-01&to=2027-02-01&format=json'
+curl -H "Authorization: Bearer $STAFF_TOKEN" -H 'Accept: application/json' \
   'http://localhost:8080/api/v1/reports/rooms/utilization?from=2027-01-01&to=2027-02-01&page=0&size=20'
 ```
 

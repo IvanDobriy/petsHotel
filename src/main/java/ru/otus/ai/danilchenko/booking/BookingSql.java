@@ -41,6 +41,14 @@ final class BookingSql {
             RETURNING *
             """;
 
+    static final String INSERT_STATUS_EVENT = """
+            INSERT INTO booking_status_events(booking_id, previous_status, new_status, actor_role, actor_id, reason)
+            VALUES (:id, :previous, :next, :role, :actor, :reason)
+            """;
+    static final String FIND_STATUS_HISTORY = """
+            SELECT * FROM booking_status_events WHERE booking_id = :id ORDER BY id
+            """;
+
     private BookingSql() {
     }
 }

@@ -1,6 +1,7 @@
 package ru.otus.ai.danilchenko.pet;
 
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -17,6 +18,7 @@ import ru.otus.ai.danilchenko.pet.dto.PetResponse;
 @RestController
 @RequestMapping("/api/v1/pets")
 @Tag(name = "Pets")
+@SecurityRequirement(name = "bearer")
 @RequiredArgsConstructor
 public class PetController {
     private final PetService service;
@@ -60,6 +62,15 @@ public class PetController {
     @ApiResponse(responseCode = "409", description = "Conflict")
     public PetResponse update(@PathVariable long id, @Valid @RequestBody PetRequest request) {
         return service.update(id, request);
+    }
+
+    @PutMapping("/{id}/owner")
+    @Operation(summary = "Link a legacy pet to its verified owner")
+    public PetResponse assignOwner(@PathVariable long id, @Valid @RequestBody OwnerAssignment request) {
+        return service.assignOwner(id, request.ownerId());
+    }
+
+    public record OwnerAssignment(@jakarta.validation.constraints.Positive long ownerId) {
     }
 
     @DeleteMapping("/{id}")

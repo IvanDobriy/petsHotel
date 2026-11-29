@@ -8,6 +8,9 @@ import ru.otus.ai.danilchenko.booking.BookingRepository;
 import ru.otus.ai.danilchenko.common.dto.PageResponse;
 import ru.otus.ai.danilchenko.common.exception.ConflictException;
 import ru.otus.ai.danilchenko.common.exception.NotFoundException;
+import ru.otus.ai.danilchenko.common.exception.ValidationException;
+import ru.otus.ai.danilchenko.owner.Owner;
+import ru.otus.ai.danilchenko.owner.OwnerRepository;
 import ru.otus.ai.danilchenko.pet.dto.PetRequest;
 import ru.otus.ai.danilchenko.pet.dto.PetResponse;
 
@@ -18,6 +21,7 @@ public class PetService {
     private final PetRepository repository;
     private final PetMapper mapper;
     private final BookingRepository bookings;
+    private final OwnerRepository owners;
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public PageResponse<PetResponse> list(int page, int size) {
@@ -36,16 +40,63 @@ public class PetService {
     }
 
     public PetResponse create(PetRequest request) {
-        requireAvailableName(request);
-        return mapper.toResponse(repository.save(mapper.toEntity(request, null)));
+        if (request.ownerId() == null) {
+            throw new ValidationException("ownerId", "is required for new pets");
+        }
+        var owner = requireOwner(request.ownerId());
+        var linked = withOwner(request, owner);
+        requireAvailableName(linked);
+        return mapper.toResponse(repository.save(mapper.toEntity(linked, null)));
     }
 
     public PetResponse update(long id, PetRequest request) {
         Pet current = repository.lockById(id).orElseThrow(() -> notFound(id));
+        if (request.ownerId() != null && !request.ownerId().equals(current.ownerId())) {
+            throw new ConflictException("Use the owner assignment endpoint to link a legacy pet");
+        }
+        var edited = current.ownerId() == null ? legacyUpdate(request, current)
+                : withOwner(request, requireOwner(current.ownerId()));
+        return saveUpdate(id, current, edited);
+    }
+
+    public PetResponse assignOwner(long id, long ownerId) {
+        Pet current = repository.lockById(id).orElseThrow(() -> notFound(id));
+        if (current.ownerId() != null && !current.ownerId().equals(ownerId)) {
+            throw new ConflictException("Pet already belongs to another owner");
+        }
+        if (current.ownerId() != null) {
+            return mapper.toResponse(current);
+        }
+        var owner = requireOwner(ownerId);
+        var request = new PetRequest(owner.id(), owner.name(), owner.phone(), current.name(), current.species(),
+                current.breed(), current.birthDate(), current.notes());
+        return saveUpdate(id, current, request);
+    }
+
+    private PetResponse saveUpdate(long id, Pet current, PetRequest request) {
         if (!current.ownerPhone().equals(request.ownerPhone()) || !current.name().equals(request.name())) {
             requireAvailableName(request);
         }
         return mapper.toResponse(repository.save(mapper.toEntity(request, id)));
+    }
+
+    private PetRequest legacyUpdate(PetRequest request, Pet current) {
+        var name = request.ownerName() == null ? current.ownerName() : request.ownerName();
+        var phone = request.ownerPhone() == null ? current.ownerPhone() : request.ownerPhone();
+        if (name.isBlank()) {
+            throw new ValidationException("ownerName", "must not be blank");
+        }
+        return new PetRequest(null, name, phone, request.name(), request.species(), request.breed(),
+                request.birthDate(), request.notes());
+    }
+
+    private PetRequest withOwner(PetRequest request, Owner owner) {
+        return new PetRequest(owner.id(), owner.name(), owner.phone(), request.name(), request.species(),
+                request.breed(), request.birthDate(), request.notes());
+    }
+
+    private Owner requireOwner(long ownerId) {
+        return owners.find(ownerId).orElseThrow(() -> new NotFoundException("Owner not found"));
     }
 
     public void delete(long id) {

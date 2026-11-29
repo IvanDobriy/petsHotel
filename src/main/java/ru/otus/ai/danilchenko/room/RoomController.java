@@ -1,6 +1,7 @@
 package ru.otus.ai.danilchenko.room;
 
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -40,6 +41,7 @@ public class RoomController {
     }
 
     @PostMapping
+    @SecurityRequirement(name = "bearer")
     @Operation(summary = "Create a room")
     @ApiResponse(responseCode = "201", description = "Created")
     @ApiResponse(responseCode = "400", description = "Invalid request")
@@ -53,6 +55,7 @@ public class RoomController {
     }
 
     @PutMapping("/{id}")
+    @SecurityRequirement(name = "bearer")
     @Operation(summary = "Update a room")
     @ApiResponse(responseCode = "200", description = "Success")
     @ApiResponse(responseCode = "400", description = "Invalid request")
@@ -63,6 +66,7 @@ public class RoomController {
     }
 
     @DeleteMapping("/{id}")
+    @SecurityRequirement(name = "bearer")
     @Operation(summary = "Deactivate a room")
     @ApiResponse(responseCode = "204", description = "No content")
     @ApiResponse(responseCode = "404", description = "Not found")

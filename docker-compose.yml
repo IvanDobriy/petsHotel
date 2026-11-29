@@ -28,6 +28,8 @@ services:
         condition: service_healthy
     environment:
       SPRING_PROFILES_ACTIVE: docker
+      PETSHOTEL_STAFF_LOGIN: ${PETSHOTEL_STAFF_LOGIN:-}
+      PETSHOTEL_STAFF_PASSWORD_HASH: ${PETSHOTEL_STAFF_PASSWORD_HASH:-}
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/danilchenko
       SPRING_DATASOURCE_USERNAME: danilchenko
       SPRING_DATASOURCE_PASSWORD: danilchenko

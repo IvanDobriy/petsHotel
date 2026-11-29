@@ -3,10 +3,12 @@ package ru.otus.ai.danilchenko.booking;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
+import ru.otus.ai.danilchenko.auth.Access;
 import ru.otus.ai.danilchenko.booking.dto.BookingRequest;
 import ru.otus.ai.danilchenko.booking.dto.BookingResponse;
 import ru.otus.ai.danilchenko.common.dto.PageResponse;
@@ -25,6 +27,7 @@ public class BookingService {
     private final BookingMapper mapper;
     private final PetRepository pets;
     private final RoomRepository rooms;
+    private final BookingStatusHistoryRepository history;
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public BookingResponse create(BookingRequest request) {
@@ -45,7 +48,9 @@ public class BookingService {
             throw new ValidationException("checkOut", "Booking exceeds the maximum total price");
         }
         Booking booking = mapper.toEntity(request, null);
-        return mapper.toResponse(repository.save(withStatus(booking, BookingStatus.CREATED, price)));
+        var saved = repository.save(withStatus(booking, BookingStatus.CREATED, price));
+        history.append(saved.id(), null, saved.status(), Access.actorOrSystem(), null);
+        return mapper.toResponse(saved);
     }
 
     @Transactional(readOnly = true)
@@ -77,22 +82,30 @@ public class BookingService {
     }
 
     public BookingResponse confirm(long id) {
-        return transition(id, BookingStatus.CONFIRMED);
+        return transition(id, BookingStatus.CONFIRMED, null);
     }
 
     public BookingResponse checkIn(long id) {
-        return transition(id, BookingStatus.CHECKED_IN);
+        return transition(id, BookingStatus.CHECKED_IN, null);
     }
 
     public BookingResponse checkOut(long id) {
-        return transition(id, BookingStatus.CHECKED_OUT);
+        return transition(id, BookingStatus.CHECKED_OUT, null);
     }
 
-    public BookingResponse cancel(long id) {
-        return transition(id, BookingStatus.CANCELLED);
+    public BookingResponse cancel(long id, String reason) {
+        return transition(id, BookingStatus.CANCELLED, reason);
     }
 
-    private BookingResponse transition(long id, BookingStatus target) {
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public List<BookingStatusEvent> statusHistory(long id) {
+        var booking = repository.findById(id).orElseThrow(() -> notFound(id));
+        var pet = pets.findById(booking.petId()).orElseThrow(() -> new NotFoundException("Pet not found"));
+        Access.ownerOrStaff(pet.ownerId());
+        return history.find(id);
+    }
+
+    private BookingResponse transition(long id, BookingStatus target, String reason) {
         Booking booking = repository.lockById(id).orElseThrow(() -> notFound(id));
         boolean allowed = switch (booking.status()) {
             case CREATED -> target == BookingStatus.CONFIRMED || target == BookingStatus.CANCELLED;
@@ -103,7 +116,9 @@ public class BookingService {
         if (!allowed) {
             throw new ConflictException("Cannot transition from %s to %s".formatted(booking.status(), target));
         }
-        return mapper.toResponse(repository.save(withStatus(booking, target, booking.totalPrice())));
+        var updated = repository.save(withStatus(booking, target, booking.totalPrice()));
+        history.append(id, booking.status(), target, Access.actorOrSystem(), reason);
+        return mapper.toResponse(updated);
     }
 
     private void validateDates(LocalDate checkIn, LocalDate checkOut) {

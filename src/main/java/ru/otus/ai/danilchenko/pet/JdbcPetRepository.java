@@ -54,6 +54,7 @@ public class JdbcPetRepository implements PetRepository {
     @Override
     public Pet save(Pet entity) {
         var parameters = new MapSqlParameterSource()
+                .addValue("ownerId", entity.ownerId())
                 .addValue("ownerName", entity.ownerName())
                 .addValue("ownerPhone", entity.ownerPhone())
                 .addValue("name", entity.name())
