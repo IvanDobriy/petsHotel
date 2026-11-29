@@ -1,12 +1,10 @@
 package ru.otus.ai.danilchenko.booking;
 
-import java.io.ByteArrayInputStream;
 import java.time.LocalDate;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -36,7 +34,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Testcontainers
 class PetHotelApiTest {
     private static final String API = "/api/v1";
-    private static final String REPORTS = API + "/reports";
 
     @Container
     @ServiceConnection
@@ -46,7 +43,7 @@ class PetHotelApiTest {
     @Autowired ObjectMapper json;
 
     @Test
-    void managesBookingAndExportsReports() throws Exception {
+    void managesBookingLifecycle() throws Exception {
         long owner = createId("/owners", """
                 {"name":"Test Owner","phone":"+70000000200","email":"integration@example.test","password":"integration-pass"}
                 """);
@@ -77,35 +74,6 @@ class PetHotelApiTest {
                 .andExpect(jsonPath("$.status").value("CHECKED_OUT"));
         perform(delete(API + "/pets/" + pet)).andExpect(status().isConflict());
 
-        String period = "?from=" + from.plusDays(1) + "&to=" + to;
-        String occupancy = REPORTS + "/occupancy" + period;
-        var data = json.readTree(perform(get(occupancy).accept(MediaType.APPLICATION_JSON))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.bookedRoomNights").value(2))
-                .andReturn().getResponse().getContentAsByteArray());
-        var file = perform(get(occupancy)).andExpect(status().isOk())
-                .andReturn().getResponse().getContentAsByteArray();
-        try (var workbook = new XSSFWorkbook(new ByteArrayInputStream(file))) {
-            var row = workbook.getSheet("Occupancy").getRow(3);
-            assertThat(row.getCell(4).getNumericCellValue()).isEqualTo(data.get("bookedRoomNights").asDouble());
-            assertThat(row.getCell(5).getNumericCellValue()).isEqualTo(data.get("occupancyPercent").asDouble());
-        }
-
-        perform(get(REPORTS + "/revenue" + period + "&format=json")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.totalRevenue").value(301.50));
-        perform(get(REPORTS + "/bookings/status-summary" + period + "&format=json"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.countsByStatus.CHECKED_OUT").value(1));
-        perform(get(REPORTS + "/pets/" + pet + "/history" + period + "&format=json"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.totalSpent").value(301.50));
-        perform(get(REPORTS + "/rooms/utilization" + period + "&format=json&size=1"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.content.length()").value(1))
-                .andExpect(jsonPath("$.content[0].bookedNights").value(0))
-                .andExpect(jsonPath("$.totalPages").value(5));
-        perform(get(REPORTS + "/rooms/utilization" + period + "&format=json&page=4&size=1"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.content[0].bookedNights").value(2));
-        perform(get(REPORTS + "/pets/9999/history" + period + "&format=json"))
-                .andExpect(status().isNotFound());
-        perform(get(REPORTS + "/occupancy?from=" + to + "&to=" + to.plusDays(1) + "&format=json"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.bookedRoomNights").value(0));
     }
 
     @Test
@@ -138,9 +106,26 @@ class PetHotelApiTest {
     void exposesOpenApiForHotelAndReportEndpoints() throws Exception {
         perform(get("/v3/api-docs")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.paths.*.*.tags[*]", hasItems("Pets", "Rooms", "Bookings", "Reports")))
-                .andExpect(jsonPath("$['paths']['/api/v1/reports/occupancy']['get']['responses']['200']['content']"
+                .andExpect(jsonPath("$['paths']['/api/v1/reports/owners/{ownerId}/wallet-timeline']['get']['responses']['200']['content']"
                         + "['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']['schema']['format']")
                         .value("binary"));
+    }
+
+    @Test
+    void onlyExposesTheOwnerWalletReport() throws Exception {
+        var spec = json.readTree(perform(get("/v3/api-docs")).andExpect(status().isOk()).andReturn()
+                .getResponse().getContentAsByteArray());
+        var reports = new java.util.ArrayList<String>();
+        spec.path("paths").fieldNames().forEachRemaining(path -> {
+            if (path.startsWith("/api/v1/reports/")) {
+                reports.add(path);
+            }
+        });
+        assertThat(reports).containsExactly("/api/v1/reports/owners/{ownerId}/wallet-timeline");
+        for (String path : java.util.List.of("/occupancy", "/revenue", "/pets/1/history",
+                "/bookings/status-summary", "/rooms/utilization", "/bookings/1/timeline")) {
+            perform(get("/api/v1/reports" + path)).andExpect(status().isNotFound());
+        }
     }
 
     @Test

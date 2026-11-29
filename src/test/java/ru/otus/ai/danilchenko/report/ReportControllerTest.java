@@ -1,7 +1,8 @@
 package ru.otus.ai.danilchenko.report;
 
 import java.math.BigDecimal;
-import java.time.LocalDate;
+import java.time.Instant;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -12,8 +13,8 @@ import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import ru.otus.ai.danilchenko.common.exception.ValidationException;
-import ru.otus.ai.danilchenko.report.dto.OccupancyReportResponse;
-import ru.otus.ai.danilchenko.report.excel.*;
+import ru.otus.ai.danilchenko.report.dto.OwnerWalletReport;
+import ru.otus.ai.danilchenko.report.excel.OwnerWalletExcelWriter;
 
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -21,24 +22,21 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @AutoConfigureMockMvc(addFilters = false)
 @WebMvcTest(ReportController.class)
-@Import({OccupancyExcelWriter.class, RevenueExcelWriter.class, PetHistoryExcelWriter.class,
-        StatusSummaryExcelWriter.class, RoomUtilizationExcelWriter.class, BookingTimelineExcelWriter.class,
-        OwnerWalletExcelWriter.class})
+@Import(OwnerWalletExcelWriter.class)
 class ReportControllerTest {
-    private static final String OCCUPANCY = "/api/v1/reports/occupancy";
-    private static final String URL = OCCUPANCY + "?from=2026-01-01&to=2026-02-01";
-    private static final LocalDate FROM = LocalDate.of(2026, 1, 1);
-    private static final LocalDate TO = FROM.plusMonths(1);
+    private static final String PATH = "/api/v1/reports/owners/1/wallet-timeline";
+    private static final String URL = PATH + "?from=2026-01-01T00:00:00Z&to=2026-02-01T00:00:00Z";
+    private static final Instant FROM = Instant.parse("2026-01-01T00:00:00Z");
+    private static final Instant TO = Instant.parse("2026-02-01T00:00:00Z");
 
     @Autowired MockMvc mvc;
-    @MockBean ReportService service;
-    @MockBean BookingTimelineService timelineService;
     @MockBean OwnerWalletReportService ownerWalletService;
 
     @BeforeEach
     void setUp() {
-        when(service.occupancy(new ReportPeriod(FROM, TO)))
-                .thenReturn(new OccupancyReportResponse(FROM, TO, 0, 0, 0, new BigDecimal("0.00")));
+        var zero = new BigDecimal("0.00");
+        var summary = new OwnerWalletReport.Summary(1, "Owner", FROM, TO, "RUB", zero, zero, zero, zero, zero, zero);
+        when(ownerWalletService.timeline(1, FROM, TO)).thenReturn(new OwnerWalletReport(summary, List.of(), List.of()));
     }
 
     @Test
@@ -46,7 +44,7 @@ class ReportControllerTest {
         mvc.perform(get(URL)).andExpect(status().isOk())
                 .andExpect(content().contentType(ReportController.XLSX))
                 .andExpect(header().string("Content-Disposition",
-                        "attachment; filename=\"occupancy-2026-01-01-2026-02-01.xlsx\""));
+                        "attachment; filename=\"owner-wallet-1-2026-01-01T000000Z-2026-02-01T000000Z.xlsx\""));
     }
 
     @Test
@@ -65,9 +63,9 @@ class ReportControllerTest {
     void rejectsInvalidFormatAndPeriod() throws Exception {
         mvc.perform(get(URL + "&format=csv")).andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.fieldErrors.format").exists());
-        when(service.occupancy(new ReportPeriod(FROM, FROM)))
+        when(ownerWalletService.timeline(1, FROM, FROM))
                 .thenThrow(new ValidationException("to", "must be after 'from'"));
-        mvc.perform(get(OCCUPANCY + "?from=2026-01-01&to=2026-01-01"))
+        mvc.perform(get(PATH + "?from=" + FROM + "&to=" + FROM))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.fieldErrors.to").exists());
     }
 }

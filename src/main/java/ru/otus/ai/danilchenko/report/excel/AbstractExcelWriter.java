@@ -2,7 +2,6 @@ package ru.otus.ai.danilchenko.report.excel;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.time.LocalDate;
 import java.util.function.Consumer;
 import org.apache.poi.ss.usermodel.*;
 import org.apache.poi.ss.util.CellRangeAddress;
@@ -42,14 +41,6 @@ public abstract class AbstractExcelWriter {
 
     protected CellStyle moneyStyle(Workbook wb) {
         return numberStyle(wb, "#,##0.00");
-    }
-
-    protected CellStyle percentStyle(Workbook wb) {
-        return numberStyle(wb, "0.00");
-    }
-
-    protected CellStyle dateStyle(Workbook wb) {
-        return numberStyle(wb, "yyyy-mm-dd");
     }
 
     private CellStyle numberStyle(Workbook wb, String format) {
@@ -96,7 +87,6 @@ public abstract class AbstractExcelWriter {
         var cell = row.createCell(column);
         switch (value) {
             case Number number -> cell.setCellValue(number.doubleValue());
-            case LocalDate date -> cell.setCellValue(date);
             default -> cell.setCellValue(value.toString());
         }
         return cell;

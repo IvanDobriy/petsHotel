@@ -52,13 +52,12 @@ public class ApiSecurity {
                 .authorizeHttpRequests(rules -> rules
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/token").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/services", "/api/v1/rooms", "/api/v1/rooms/**").permitAll()
-                        .requestMatchers(HttpMethod.GET, "/api/v1/reports/bookings/*/timeline",
-                                "/api/v1/reports/owners/*/wallet-timeline", "/api/v1/owners/*/service-orders",
+                        .requestMatchers(HttpMethod.GET, "/api/v1/reports/owners/*/wallet-timeline", "/api/v1/owners/*/service-orders",
                                 "/api/v1/owners/*/service-orders/*").authenticated()
                         .requestMatchers("/api/v1/owners/*/wallet/**", "/api/v1/bookings/*/status-history",
                                 "/api/v1/bookings/*/payments").authenticated()
                         .requestMatchers("/api/v1/owners/**", "/api/v1/services/**", "/api/v1/pets/**",
-                                "/api/v1/bookings/**", "/api/v1/rooms/**", "/api/v1/reports/**").hasRole("STAFF")
+                                "/api/v1/bookings/**", "/api/v1/rooms/**").hasRole("STAFF")
                         .anyRequest().permitAll())
                 .build();
     }
