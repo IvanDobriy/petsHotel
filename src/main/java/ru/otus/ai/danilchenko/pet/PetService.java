@@ -1,5 +1,7 @@
 package ru.otus.ai.danilchenko.pet;
 
+// PetsHotel AI check: рефакторинг PetService, вынос lockById в приватный метод lockPet
+
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -50,7 +52,7 @@ public class PetService {
     }
 
     public PetResponse update(long id, PetRequest request) {
-        Pet current = repository.lockById(id).orElseThrow(() -> notFound(id));
+        Pet current = lockPet(id);
         if (request.ownerId() != null && !request.ownerId().equals(current.ownerId())) {
             throw new ConflictException("Use the owner assignment endpoint to link a legacy pet");
         }
@@ -60,7 +62,7 @@ public class PetService {
     }
 
     public PetResponse assignOwner(long id, long ownerId) {
-        Pet current = repository.lockById(id).orElseThrow(() -> notFound(id));
+        Pet current = lockPet(id);
         if (current.ownerId() != null && !current.ownerId().equals(ownerId)) {
             throw new ConflictException("Pet already belongs to another owner");
         }
@@ -100,7 +102,7 @@ public class PetService {
     }
 
     public void delete(long id) {
-        repository.lockById(id).orElseThrow(() -> notFound(id));
+        lockPet(id);
         if (bookings.hasActiveByPet(id)) {
             throw new ConflictException("Pet has active bookings");
         }
@@ -111,6 +113,10 @@ public class PetService {
         if (repository.existsByOwnerPhoneAndName(request.ownerPhone(), request.name())) {
             throw new ConflictException("A pet with this owner phone and name already exists");
         }
+    }
+
+    private Pet lockPet(long id) {
+        return repository.lockById(id).orElseThrow(() -> notFound(id));
     }
 
     private NotFoundException notFound(long id) {
