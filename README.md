@@ -44,8 +44,6 @@ docker compose up --build
 | POST | `/bookings/{id}/check-in` | Заселить питомца |
 | POST | `/bookings/{id}/check-out` | Оформить выезд |
 | POST | `/bookings/{id}/cancel` | Отменить бронь |
-| GET, POST | `/users` | Список и создание пользователей из исходного шаблона |
-| GET, PUT, DELETE | `/users/{id}` | Получение, обновление и удаление пользователя |
 
 Пример создания питомца с владельцем и бронирования приведён в разделе «Сквозной пример».
 
@@ -188,6 +186,10 @@ curl -H "Authorization: Bearer $STAFF_TOKEN" -H 'Accept: application/json' \
 | PetHistory Bookings | Booking ID, Room code, Check-in, Check-out, Status, Total price |
 
 Книги Revenue и PetHistory содержат по два листа. Заголовок листа расположен в строке 1, названия колонок — в строке 3, данные начинаются со строки 4.
+
+## Обновление базы
+
+При запуске Flyway применяет V11 и удаляет таблицу `users` вместе с её данными. Владельцы и их учётные записи хранятся в `owners` и `owner_accounts`.
 
 ## Проверка
 

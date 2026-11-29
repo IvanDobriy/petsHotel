@@ -175,6 +175,7 @@ class WalletApiTest {
         String schema = "legacy_upgrade";
         Flyway.configure().dataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())
                 .schemas(schema).target("7").load().migrate();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM legacy_upgrade.users", Long.class)).isEqualTo(2);
         jdbc.update("""
                 INSERT INTO legacy_upgrade.bookings(pet_id, room_id, check_in, check_out, status, total_price)
                 VALUES (1, 1, DATE '2026-01-01', DATE '2026-01-02', 'CHECKED_OUT', 900)
@@ -182,6 +183,7 @@ class WalletApiTest {
         Flyway.configure().dataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())
                 .schemas(schema).load().migrate();
 
+        assertThat(jdbc.queryForObject("SELECT to_regclass('legacy_upgrade.users')::text", String.class)).isNull();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM legacy_upgrade.pets WHERE owner_id IS NULL", Long.class))
                 .isEqualTo(3);
         assertThat(jdbc.queryForObject("SELECT owner_name FROM legacy_upgrade.pets WHERE id = 1", String.class))

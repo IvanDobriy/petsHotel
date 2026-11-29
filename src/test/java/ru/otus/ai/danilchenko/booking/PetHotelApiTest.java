@@ -143,6 +143,12 @@ class PetHotelApiTest {
                         .value("binary"));
     }
 
+    @Test
+    void noLongerExposesTheTemplateUsersApi() throws Exception {
+        perform(get("/api/v1/users")).andExpect(status().isNotFound());
+        perform(get("/v3/api-docs")).andExpect(jsonPath("$['paths']['/api/v1/users']").doesNotExist());
+    }
+
     private int bookAfter(CountDownLatch start, long pet, long room, LocalDate from, LocalDate to) throws Exception {
         start.await();
         return postJson("/bookings", bookingBody(pet, room, from, to)).andReturn().getResponse().getStatus();
