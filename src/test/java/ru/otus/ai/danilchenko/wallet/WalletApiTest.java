@@ -2,6 +2,7 @@ package ru.otus.ai.danilchenko.wallet;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -191,6 +192,137 @@ class WalletApiTest {
         assertThat(jdbc.queryForObject("SELECT status FROM legacy_upgrade.bookings WHERE id = 1", String.class))
                 .isEqualTo("CHECKED_OUT");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM legacy_upgrade.booking_status_events", Long.class)).isZero();
+    }
+
+    @Test
+    void reportsChronologyAndRefundsAcrossPeriodBoundaries() throws Exception {
+        var staff = login("STAFF", "test-staff");
+        long owner = owner(staff, "timeline");
+        owner(staff, "another-timeline");
+        var buyer = login("OWNER", "timeline@example.test");
+        var stranger = login("OWNER", "another-timeline@example.test");
+        long pet = pet(staff, owner, "Timeline Pet");
+        long service = id(call(post(API + "/services"), staff, null, """
+                {"name":"Walk at purchase","description":"Test","price":250,"currency":"RUB",
+                 "active":true,"bookingRequired":true}
+                """).andExpect(status().isCreated()));
+        var date = LocalDate.now().plusDays(10);
+        long booking = id(call(post(API + "/bookings"), staff, null, """
+                {"petId":%d,"roomId":1,"checkIn":"%s","checkOut":"%s"}
+                """.formatted(pet, date, date.plusDays(1))).andExpect(status().isCreated()));
+        String bookingUrl = API + "/bookings/" + booking;
+        String wallet = API + "/owners/" + owner + "/wallet";
+        perform(post(bookingUrl + "/confirm"), staff).andExpect(status().isOk());
+        call(post(wallet + "/top-ups"), staff, "timeline-fund", """
+                {"amount":500}
+                """).andExpect(status().isOk());
+        long payment = id(call(post(wallet + "/payments"), buyer, "timeline-pay", payment(service, pet, booking))
+                .andExpect(status().isOk()));
+        call(post(bookingUrl + "/cancel"), staff, null, """
+                {"reason":"Change of plans"}
+                """).andExpect(status().isOk());
+        long refund = id(call(post(wallet + "/payments/" + payment + "/refunds"), staff, "timeline-return", """
+                {"amount":75}
+                """).andExpect(status().isOk()));
+        call(put(API + "/services/" + service), staff, null, """
+                {"name":"New name","description":"Edited","price":400,"currency":"RUB",
+                 "active":true,"bookingRequired":true}
+                """).andExpect(status().isOk());
+
+        // Set deterministic timestamps to test timezone conversion and exact endpoint boundaries.
+        jdbc.update("""
+                UPDATE booking_status_events SET created_at = CASE new_status
+                    WHEN 'CREATED' THEN TIMESTAMPTZ '2026-11-01 09:00:00+00'
+                    WHEN 'CONFIRMED' THEN TIMESTAMPTZ '2026-11-01 10:00:00+00'
+                    ELSE TIMESTAMPTZ '2026-11-01 12:00:00+00' END
+                WHERE booking_id = ?
+                """, booking);
+        jdbc.update("UPDATE wallet_transactions SET created_at = TIMESTAMPTZ '2026-11-01 11:00:00+00' WHERE id = ?", payment);
+        jdbc.update("UPDATE wallet_transactions SET created_at = TIMESTAMPTZ '2026-11-01 12:00:00+00' WHERE id = ?", refund);
+
+        String path = API + "/reports/bookings/" + booking + "/timeline";
+        String start = "2026-11-01T15:00:00+03:00";
+        String end = "2026-11-01T16:00:00+03:00";
+        var data = response(perform(timeline(path, start, end).param("format", "json"), buyer)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.booking.currentStatus").value("CANCELLED"))
+                .andExpect(jsonPath("$.statusHistory").value("FROM_CREATION"))
+                .andExpect(jsonPath("$.from").value("2026-11-01T12:00:00Z"))
+                .andExpect(jsonPath("$.periodTotals[0].paid").value(0))
+                .andExpect(jsonPath("$.periodTotals[0].refunded").value(75))
+                .andExpect(jsonPath("$.periodTotals[0].net").value(-75))
+                .andExpect(jsonPath("$.lifetimeTotals[0].paid").value(250))
+                .andExpect(jsonPath("$.lifetimeTotals[0].refunded").value(75))
+                .andExpect(jsonPath("$.lifetimeTotals[0].net").value(175))
+                .andExpect(jsonPath("$.events.length()").value(2))
+                .andExpect(jsonPath("$.events[0].type").value("STATUS_CHANGE"))
+                .andExpect(jsonPath("$.events[0].reason").value("Change of plans"))
+                .andExpect(jsonPath("$.events[1].type").value("REFUND"))
+                .andExpect(jsonPath("$.events[1].paymentId").value(payment))
+                .andExpect(jsonPath("$.events[1].serviceName").value("Walk at purchase")));
+
+        var download = perform(timeline(path, start, end), buyer).andExpect(status().isOk())
+                .andExpect(content().contentType(ru.otus.ai.danilchenko.report.ReportController.XLSX))
+                .andExpect(header().string("Content-Disposition", "attachment; filename=\"booking-timeline-" + booking
+                        + "-2026-11-01T120000Z-2026-11-01T130000Z.xlsx\""))
+                .andReturn().getResponse().getContentAsByteArray();
+        try (var book = new org.apache.poi.xssf.usermodel.XSSFWorkbook(new java.io.ByteArrayInputStream(download))) {
+            assertThat(book.getNumberOfSheets()).isEqualTo(2);
+            var summary = book.getSheet("Summary");
+            var events = book.getSheet("Timeline");
+            assertThat(summary.getRow(15).getCell(4).getNumericCellValue())
+                    .isEqualTo(data.path("periodTotals").get(0).path("net").asDouble());
+            assertThat(summary.getRow(16).getCell(4).getNumericCellValue())
+                    .isEqualTo(data.path("lifetimeTotals").get(0).path("net").asDouble());
+            for (int row = 0; row < 2; row++) {
+                var event = data.path("events").get(row);
+                assertThat(events.getRow(3 + row).getCell(0).getStringCellValue()).isEqualTo(event.path("timestamp").asText());
+                assertThat(events.getRow(3 + row).getCell(1).getStringCellValue()).isEqualTo(event.path("type").asText());
+            }
+            assertThat(events.getRow(4).getCell(12).getNumericCellValue()).isEqualTo(75);
+            assertThat(events.getRow(4).getCell(14).getStringCellValue()).isEqualTo(Long.toString(payment));
+        }
+
+        perform(timeline(path, "2026-11-01T11:00:00Z", start).accept(MediaType.APPLICATION_JSON), staff)
+                .andExpect(status().isOk()).andExpect(jsonPath("$.events.length()").value(1))
+                .andExpect(jsonPath("$.events[0].sourceId").value(payment));
+        perform(timeline(path, end, "2026-11-01T18:00:00+03:00").param("format", "json"), buyer)
+                .andExpect(status().isOk()).andExpect(jsonPath("$.events.length()").value(0))
+                .andExpect(jsonPath("$.periodTotals[0].net").value(0))
+                .andExpect(jsonPath("$.lifetimeTotals[0].net").value(175));
+        perform(timeline(path, start, start), buyer).andExpect(status().isBadRequest());
+        perform(timeline(path, "2026-11-01T12:00:00", end), buyer).andExpect(status().isBadRequest());
+        perform(timeline(path, start, end), stranger).andExpect(status().isForbidden());
+        perform(timeline(path, start, end), null).andExpect(status().isUnauthorized());
+        perform(timeline(API + "/reports/bookings/999999/timeline", start, end), staff)
+                .andExpect(status().isNotFound());
+        perform(get(API + "/reports/occupancy").param("from", "2026-11-01").param("to", "2026-11-02"), buyer)
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void distinguishesLegacyBookingsWithoutSyntheticEvents() throws Exception {
+        var staff = login("STAFF", "test-staff");
+        long booking = jdbc.queryForObject("""
+                INSERT INTO bookings(pet_id, room_id, check_in, check_out, status, total_price)
+                VALUES (2, 1, DATE '2020-01-01', DATE '2020-01-02', 'CREATED', 900) RETURNING id
+                """, Long.class);
+        String path = API + "/reports/bookings/" + booking + "/timeline";
+        String from = Instant.now().minusSeconds(60).toString();
+        String to = Instant.now().plusSeconds(60).toString();
+        perform(timeline(path, from, to).param("format", "json"), staff).andExpect(status().isOk())
+                .andExpect(jsonPath("$.statusHistory").value("NO_EVENTS"))
+                .andExpect(jsonPath("$.events.length()").value(0))
+                .andExpect(jsonPath("$.lifetimeTotals.length()").value(0));
+        perform(post(API + "/bookings/" + booking + "/confirm"), staff).andExpect(status().isOk());
+        perform(timeline(path, from, to).param("format", "json"), staff).andExpect(status().isOk())
+                .andExpect(jsonPath("$.statusHistory").value("PARTIAL"))
+                .andExpect(jsonPath("$.events.length()").value(1))
+                .andExpect(jsonPath("$.events[0].newStatus").value("CONFIRMED"));
+    }
+
+    private MockHttpServletRequestBuilder timeline(String path, String from, String to) {
+        return get(path).param("from", from).param("to", to);
     }
 
     private int[] race(java.util.concurrent.Callable<ResultActions> first,

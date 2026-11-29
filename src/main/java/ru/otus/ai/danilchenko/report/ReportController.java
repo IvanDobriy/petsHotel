@@ -1,6 +1,7 @@
 package ru.otus.ai.danilchenko.report;
 
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.util.List;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
@@ -21,6 +22,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.bind.annotation.*;
 import ru.otus.ai.danilchenko.common.exception.ValidationException;
+import ru.otus.ai.danilchenko.report.dto.BookingTimelineReport;
 import ru.otus.ai.danilchenko.report.excel.*;
 
 @RestController
@@ -36,6 +38,8 @@ public class ReportController {
     private static final List<MediaType> FORMATS = List.of(XLSX_TYPE, MediaType.APPLICATION_JSON);
 
     private final ReportService service;
+    private final BookingTimelineService timelineService;
+    private final BookingTimelineExcelWriter timelineWriter;
     private final OccupancyExcelWriter occupancy;
     private final RevenueExcelWriter revenue;
     private final PetHistoryExcelWriter petHistory;
@@ -151,6 +155,33 @@ public class ReportController {
         return respond(mediaType, "room-utilization", period, service.utilization(period, page, size), roomUtilization);
     }
 
+    @GetMapping(value = "/bookings/{bookingId}/timeline", produces = {XLSX, MediaType.APPLICATION_JSON_VALUE})
+    @Operation(summary = "Booking status and payment timeline",
+            description = "Event timestamps with UTC offsets, including from and excluding to. "
+                    + "Staff or the booking pet's owner. " + REPORT_DESCRIPTION)
+    @ApiResponse(responseCode = "200", description = "Booking timeline", content = {
+            @Content(mediaType = XLSX, schema = @Schema(type = "string", format = "binary")),
+            @Content(mediaType = MediaType.APPLICATION_JSON_VALUE, schema = @Schema(implementation = BookingTimelineReport.class))
+    })
+    @ApiResponse(responseCode = "400", description = "Invalid report parameters")
+    @ApiResponse(responseCode = "401", description = "Authentication required")
+    @ApiResponse(responseCode = "403", description = "Booking belongs to another owner")
+    @ApiResponse(responseCode = "404", description = "Booking not found")
+    @ApiResponse(responseCode = "406", description = "Requested representation is unavailable")
+    public ResponseEntity<?> timeline(
+            @PathVariable long bookingId,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) OffsetDateTime from,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) OffsetDateTime to,
+            @Parameter(schema = @Schema(allowableValues = {"xlsx", "json"}, defaultValue = "xlsx"))
+            @RequestParam(required = false) String format,
+            @Parameter(hidden = true) @RequestHeader HttpHeaders headers) throws HttpMediaTypeNotAcceptableException {
+        var mediaType = selectFormat(format, headers);
+        var report = timelineService.timeline(bookingId, from.toInstant(), to.toInstant());
+        var name = "booking-timeline-%d-%s-%s".formatted(bookingId,
+                report.from().toString().replace(":", ""), report.to().toString().replace(":", ""));
+        return respond(mediaType, name, report, timelineWriter);
+    }
+
     private MediaType selectFormat(String format, HttpHeaders headers) throws HttpMediaTypeNotAcceptableException {
         List<MediaType> accepted;
         try {
@@ -206,10 +237,14 @@ public class ReportController {
 
     private <T> ResponseEntity<?> respond(MediaType type, String name, ReportPeriod period, T report,
                                           ExcelReportWriter<T> writer) {
+        return respond(type, "%s-%s-%s".formatted(name, period.from(), period.to()), report, writer);
+    }
+
+    private <T> ResponseEntity<?> respond(MediaType type, String name, T report, ExcelReportWriter<T> writer) {
         if (MediaType.APPLICATION_JSON.equals(type)) {
             return ResponseEntity.ok().contentType(type).body(report);
         }
-        String filename = "%s-%s-%s.xlsx".formatted(name, period.from(), period.to());
+        String filename = name + ".xlsx";
         return ResponseEntity.ok().contentType(type)
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename(filename).build().toString())
                 .body(writer.write(report));

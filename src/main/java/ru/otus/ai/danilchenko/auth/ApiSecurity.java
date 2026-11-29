@@ -52,6 +52,7 @@ public class ApiSecurity {
                 .authorizeHttpRequests(rules -> rules
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/token").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/services", "/api/v1/rooms", "/api/v1/rooms/**").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/reports/bookings/*/timeline").authenticated()
                         .requestMatchers("/api/v1/owners/*/wallet/**", "/api/v1/bookings/*/status-history",
                                 "/api/v1/bookings/*/payments").authenticated()
                         .requestMatchers("/api/v1/owners/**", "/api/v1/services/**", "/api/v1/pets/**",
