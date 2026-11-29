@@ -23,6 +23,7 @@ import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.bind.annotation.*;
 import ru.otus.ai.danilchenko.common.exception.ValidationException;
 import ru.otus.ai.danilchenko.report.dto.BookingTimelineReport;
+import ru.otus.ai.danilchenko.report.dto.OwnerWalletReport;
 import ru.otus.ai.danilchenko.report.excel.*;
 
 @RestController
@@ -38,6 +39,8 @@ public class ReportController {
     private static final List<MediaType> FORMATS = List.of(XLSX_TYPE, MediaType.APPLICATION_JSON);
 
     private final ReportService service;
+    private final OwnerWalletReportService ownerWalletService;
+    private final OwnerWalletExcelWriter ownerWalletWriter;
     private final BookingTimelineService timelineService;
     private final BookingTimelineExcelWriter timelineWriter;
     private final OccupancyExcelWriter occupancy;
@@ -180,6 +183,32 @@ public class ReportController {
         var name = "booking-timeline-%d-%s-%s".formatted(bookingId,
                 report.from().toString().replace(":", ""), report.to().toString().replace(":", ""));
         return respond(mediaType, name, report, timelineWriter);
+    }
+
+    @GetMapping(value = "/owners/{ownerId}/wallet-timeline", produces = {XLSX, MediaType.APPLICATION_JSON_VALUE})
+    @Operation(summary = "Owner service and wallet history",
+            description = "Wallet balances, purchases and service transitions in [from, to). "
+                    + "Staff or the wallet owner. " + REPORT_DESCRIPTION)
+    @ApiResponse(responseCode = "200", description = "Owner wallet history", content = {
+            @Content(mediaType = XLSX, schema = @Schema(type = "string", format = "binary")),
+            @Content(mediaType = MediaType.APPLICATION_JSON_VALUE, schema = @Schema(implementation = OwnerWalletReport.class))
+    })
+    @ApiResponse(responseCode = "400", description = "Invalid report parameters")
+    @ApiResponse(responseCode = "401", description = "Authentication required")
+    @ApiResponse(responseCode = "403", description = "Access to another owner's wallet is forbidden")
+    @ApiResponse(responseCode = "404", description = "Owner wallet not found")
+    public ResponseEntity<?> ownerWalletTimeline(
+            @PathVariable long ownerId,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) OffsetDateTime from,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) OffsetDateTime to,
+            @Parameter(schema = @Schema(allowableValues = {"xlsx", "json"}, defaultValue = "xlsx"))
+            @RequestParam(required = false) String format,
+            @Parameter(hidden = true) @RequestHeader HttpHeaders headers) throws HttpMediaTypeNotAcceptableException {
+        var mediaType = selectFormat(format, headers);
+        var report = ownerWalletService.timeline(ownerId, from.toInstant(), to.toInstant());
+        var name = "owner-wallet-%d-%s-%s".formatted(ownerId,
+                report.summary().from().toString().replace(":", ""), report.summary().to().toString().replace(":", ""));
+        return respond(mediaType, name, report, ownerWalletWriter);
     }
 
     private MediaType selectFormat(String format, HttpHeaders headers) throws HttpMediaTypeNotAcceptableException {

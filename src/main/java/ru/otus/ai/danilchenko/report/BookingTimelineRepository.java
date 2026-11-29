@@ -4,7 +4,6 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -61,12 +60,7 @@ class BookingTimelineRepository {
     }
 
     private Map<String, Object> parameters(long booking, Instant from, Instant to) {
-        return Map.of("booking", booking, "from", postgresBoundary(from), "to", postgresBoundary(to));
-    }
-
-    private OffsetDateTime postgresBoundary(Instant instant) {
-        // PostgreSQL stores microseconds. Ceil both bounds to preserve the half-open interval.
-        return instant.plusNanos((1_000 - instant.getNano() % 1_000) % 1_000).atOffset(ZoneOffset.UTC);
+        return Map.of("booking", booking, "from", ReportTime.postgresBoundary(from), "to", ReportTime.postgresBoundary(to));
     }
 
     record BookingSnapshot(BookingDetails details, Long ownerId, HistoryCoverage coverage) {

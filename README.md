@@ -209,6 +209,36 @@ curl -fsS -G -OJ -H "Authorization: Bearer $STAFF_TOKEN" \
 
 Сводка показывает отдельно оплачено, возвращено и разницу по каждой валюте за период и за всю историю. Возврат учитывается по времени зачисления и показывает ID исходной оплаты. Если списание 250,00 RUB произошло раньше периода, а в периоде был возврат 75,00 RUB, разница за период составит −75,00 RUB, а по всей брони — 175,00 RUB. Стоимость проживания отображается отдельно. История статусов помечена как `FROM_CREATION`, `PARTIAL` либо `NO_EVENTS`.
 
+### История услуг и кошелька владельца
+
+Успешная оплата создаёт заказ в статусе `PAID`. Сотрудник может принять его (`ACCEPTED`) или отменить (`CANCELLED`) с причиной. Заказ в статусе `ACCEPTED` также можно отменить. При принятии и отмене баланс фиксируется в журнале. Для возврата сотрудник вызывает отдельный API кошелька.
+
+| Метод | Путь от `/api/v1` | Доступ |
+| --- | --- | --- |
+| GET | `/owners/{ownerId}/service-orders`, `/owners/{ownerId}/service-orders/{id}` | Владелец заказа или сотрудник |
+| POST | `/owners/{ownerId}/service-orders/{id}/accept` | Сотрудник принимает заказ |
+| POST | `/owners/{ownerId}/service-orders/{id}/cancel` | Сотрудник отменяет заказ с телом `{"reason":"..."}` |
+| GET | `/reports/owners/{ownerId}/wallet-timeline` | Владелец кошелька или сотрудник |
+
+Пример после оплаты из сквозного сценария. Укажите период, который включает нужные события.
+
+```bash
+orders="$api/owners/$owner/service-orders"
+order=$(curl -fsS "${buyer[@]}" "$orders" | jq -er --argjson payment "$payment" \
+  '.content[] | select(.paymentId == $payment) | .id')
+curl -fsS "${staff[@]}" -X POST "$orders/$order/accept"
+curl -fsS "${staff[@]}" -d '{"reason":"Изменились планы"}' "$orders/$order/cancel"
+
+report="$api/reports/owners/$owner/wallet-timeline"
+from='2026-11-01T00:00:00+03:00'
+to='2026-12-01T00:00:00+03:00'
+curl -fsS -G "${buyer[@]}" --data-urlencode "from=$from" --data-urlencode "to=$to" \
+  --data-urlencode 'format=json' "$report"
+curl -fsS -G -OJ "${buyer[@]}" --data-urlencode "from=$from" --data-urlencode "to=$to" "$report"
+```
+
+Период `[from, to)` включает начало и исключает конец. XLSX содержит листы «Сводка» с остатками и оборотами, «Услуги» со статусами услуг на конец периода и «Хронология» с событиями и балансом в UTC. Возврат учитывается по дате зачисления и ссылается на исходную оплату. У платежей до V12 без журнала услуг статус за период указан как `UNKNOWN`.
+
 ## Обновление базы
 
 При запуске Flyway применяет V11 и удаляет таблицу `users` вместе с её данными. Владельцы и их учётные записи хранятся в `owners` и `owner_accounts`.

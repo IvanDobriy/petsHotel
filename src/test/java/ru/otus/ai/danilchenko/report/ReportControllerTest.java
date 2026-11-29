@@ -22,7 +22,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc(addFilters = false)
 @WebMvcTest(ReportController.class)
 @Import({OccupancyExcelWriter.class, RevenueExcelWriter.class, PetHistoryExcelWriter.class,
-        StatusSummaryExcelWriter.class, RoomUtilizationExcelWriter.class, BookingTimelineExcelWriter.class})
+        StatusSummaryExcelWriter.class, RoomUtilizationExcelWriter.class, BookingTimelineExcelWriter.class,
+        OwnerWalletExcelWriter.class})
 class ReportControllerTest {
     private static final String OCCUPANCY = "/api/v1/reports/occupancy";
     private static final String URL = OCCUPANCY + "?from=2026-01-01&to=2026-02-01";
@@ -32,6 +33,7 @@ class ReportControllerTest {
     @Autowired MockMvc mvc;
     @MockBean ReportService service;
     @MockBean BookingTimelineService timelineService;
+    @MockBean OwnerWalletReportService ownerWalletService;
 
     @BeforeEach
     void setUp() {

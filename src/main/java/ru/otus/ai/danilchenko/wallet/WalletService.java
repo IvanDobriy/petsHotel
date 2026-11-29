@@ -28,6 +28,7 @@ public class WalletService {
     private static final Purchase NO_PURCHASE = new Purchase(null, null, null, null, null);
 
     private final WalletRepository wallets;
+    private final ServiceOrderRepository orders;
     private final CatalogRepository catalog;
     private final PetRepository pets;
     private final BookingRepository bookings;
@@ -80,8 +81,10 @@ public class WalletService {
             }
         }
 
-        return append(wallet, Kind.PAYMENT, service.price(), actor, key, signature,
+        var payment = append(wallet, Kind.PAYMENT, service.price(), actor, key, signature,
                 new Purchase(service.id(), service.name(), petId, bookingId, null));
+        orders.recordPurchase(payment, actor);
+        return payment;
     }
 
     public WalletTransaction refund(long owner, long paymentId, BigDecimal amount, String key) {

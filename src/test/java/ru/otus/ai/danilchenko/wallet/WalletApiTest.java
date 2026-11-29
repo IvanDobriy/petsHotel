@@ -321,6 +321,157 @@ class WalletApiTest {
                 .andExpect(jsonPath("$.events[0].newStatus").value("CONFIRMED"));
     }
 
+    @Test
+    void reportsServiceActionsAndWalletBalancesForTheOwner() throws Exception {
+        var staff = login("STAFF", "test-staff");
+        long owner = owner(staff, "wallet-report");
+        owner(staff, "wallet-report-other");
+        var buyer = login("OWNER", "wallet-report@example.test");
+        var stranger = login("OWNER", "wallet-report-other@example.test");
+        long pet = pet(staff, owner, "Report Pet");
+        long service = id(call(post(API + "/services"), staff, null, """
+                {"name":"Walk","description":"Test","price":250,"currency":"RUB",
+                 "active":true,"bookingRequired":false}
+                """).andExpect(status().isCreated()));
+        String wallet = API + "/owners/" + owner + "/wallet";
+        long credit = id(call(post(wallet + "/top-ups"), staff, "report-credit", """
+                {"amount":500}
+                """).andExpect(status().isOk()));
+        String request = payment(service, pet, null);
+        long payment = id(call(post(wallet + "/payments"), buyer, "report-payment", request).andExpect(status().isOk()));
+        assertThat(id(call(post(wallet + "/payments"), buyer, "report-payment", request)
+                .andExpect(status().isOk()))).isEqualTo(payment);
+
+        String orders = API + "/owners/" + owner + "/service-orders";
+        long order = response(perform(get(orders), buyer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1)).andExpect(jsonPath("$.content[0].paymentId").value(payment))
+                .andExpect(jsonPath("$.content[0].status").value("PAID"))).path("content").get(0).path("id").asLong();
+        String orderUrl = orders + "/" + order;
+        perform(get(orderUrl), stranger).andExpect(status().isForbidden());
+        perform(post(orderUrl + "/accept"), buyer).andExpect(status().isForbidden());
+        perform(post(orderUrl + "/accept"), staff).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("ACCEPTED"));
+        perform(post(orderUrl + "/accept"), staff).andExpect(status().isConflict());
+        call(post(orderUrl + "/cancel"), staff, null, "{\"reason\":\" \"}").andExpect(status().isBadRequest());
+        call(post(orderUrl + "/cancel"), staff, null, """
+                {"reason":"Change of plans"}
+                """).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CANCELLED"));
+        perform(post(orderUrl + "/accept"), staff).andExpect(status().isConflict());
+        perform(get(wallet), buyer).andExpect(jsonPath("$.balance").value(250));
+        long refund = id(call(post(wallet + "/payments/" + payment + "/refunds"), staff, "report-refund", """
+                {"amount":75}
+                """).andExpect(status().isOk()).andExpect(jsonPath("$.balanceAfter").value(325)));
+
+        // Fix timestamps so that cancel and refund tie and the period boundaries are exact.
+        jdbc.update("UPDATE wallet_transactions SET created_at = TIMESTAMPTZ '2026-11-01 09:00:00+00' WHERE id = ?", credit);
+        jdbc.update("UPDATE wallet_transactions SET created_at = TIMESTAMPTZ '2026-11-01 10:00:00+00' WHERE id = ?", payment);
+        jdbc.update("UPDATE wallet_transactions SET created_at = TIMESTAMPTZ '2026-11-01 12:00:00+00' WHERE id = ?", refund);
+        jdbc.update("""
+                UPDATE service_order_events SET created_at = CASE new_status
+                    WHEN 'PAID' THEN TIMESTAMPTZ '2026-11-01 10:00:00+00'
+                    WHEN 'ACCEPTED' THEN TIMESTAMPTZ '2026-11-01 11:00:00+00'
+                    ELSE TIMESTAMPTZ '2026-11-01 12:00:00+00' END
+                WHERE order_id = ?
+                """, order);
+
+        String path = API + "/reports/owners/" + owner + "/wallet-timeline";
+        String from = "2026-11-01T12:00:00+03:00";
+        String to = "2026-11-01T13:00:00Z";
+        var report = response(perform(timeline(path, from, to).accept(MediaType.APPLICATION_JSON), buyer)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.summary.openingBalance").value(0))
+                .andExpect(jsonPath("$.summary.topUps").value(500))
+                .andExpect(jsonPath("$.summary.paid").value(250))
+                .andExpect(jsonPath("$.summary.refunded").value(75))
+                .andExpect(jsonPath("$.summary.netSpent").value(175))
+                .andExpect(jsonPath("$.summary.closingBalance").value(325))
+                .andExpect(jsonPath("$.services.length()").value(1))
+                .andExpect(jsonPath("$.services[0].statusAtEnd").value("CANCELLED"))
+                .andExpect(jsonPath("$.services[0].periodRefunded").value(75))
+                .andExpect(jsonPath("$.services[0].refundedToEnd").value(75))
+                .andExpect(jsonPath("$.events.length()").value(5))
+                .andExpect(jsonPath("$.events[2].type").value("ACCEPTED"))
+                .andExpect(jsonPath("$.events[2].balanceAfter").value(250))
+                .andExpect(jsonPath("$.events[3].type").value("CANCELLED"))
+                .andExpect(jsonPath("$.events[3].balanceAfter").value(250))
+                .andExpect(jsonPath("$.events[3].balanceChange").value(0))
+                .andExpect(jsonPath("$.events[3].reason").value("Change of plans"))
+                .andExpect(jsonPath("$.events[4].type").value("REFUND"))
+                .andExpect(jsonPath("$.events[4].paymentId").value(payment)));
+
+        var xlsx = perform(timeline(path, from, to), staff).andExpect(status().isOk())
+                .andExpect(content().contentType(ru.otus.ai.danilchenko.report.ReportController.XLSX))
+                .andExpect(header().string("Content-Disposition", "attachment; filename=\"owner-wallet-" + owner
+                        + "-2026-11-01T090000Z-2026-11-01T130000Z.xlsx\""))
+                .andReturn().getResponse().getContentAsByteArray();
+        try (var book = new org.apache.poi.xssf.usermodel.XSSFWorkbook(new java.io.ByteArrayInputStream(xlsx))) {
+            assertThat(book.getNumberOfSheets()).isEqualTo(3);
+            assertThat(book.getSheet("Сводка").getRow(13).getCell(1).getNumericCellValue()).isEqualTo(325);
+            assertThat(book.getSheet("Услуги").getRow(3).getCell(9).getNumericCellValue()).isEqualTo(75);
+            var events = book.getSheet("Хронология");
+            var labels = java.util.Map.of("TOP_UP", "Пополнение", "PAYMENT", "Оплата услуги",
+                    "ACCEPTED", "Принятие услуги в работу", "CANCELLED", "Отмена услуги", "REFUND", "Возврат");
+            for (int i = 0; i < 5; i++) {
+                var row = events.getRow(3 + i);
+                var event = report.path("events").get(i);
+                assertThat(row.getCell(1).getStringCellValue()).isEqualTo(labels.get(event.path("type").asText()));
+                assertThat(row.getCell(13).getNumericCellValue()).isEqualTo(event.path("balanceAfter").asDouble());
+            }
+        }
+
+        perform(timeline(path, "2026-11-01T10:30:00Z", to).param("format", "json"), buyer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.summary.openingBalance").value(250))
+                .andExpect(jsonPath("$.summary.paid").value(0))
+                .andExpect(jsonPath("$.summary.refunded").value(75))
+                .andExpect(jsonPath("$.summary.closingBalance").value(325))
+                .andExpect(jsonPath("$.events[2].paymentId").value(payment));
+        perform(timeline(path, from, "2026-11-01T12:00:00Z").param("format", "json"), buyer)
+                .andExpect(status().isOk()).andExpect(jsonPath("$.events.length()").value(3))
+                .andExpect(jsonPath("$.services[0].statusAtEnd").value("ACCEPTED"))
+                .andExpect(jsonPath("$.services[0].refundedToEnd").value(0))
+                .andExpect(jsonPath("$.summary.closingBalance").value(250));
+        perform(timeline(path, to, "2026-11-01T14:00:00Z").param("format", "json"), buyer)
+                .andExpect(status().isOk()).andExpect(jsonPath("$.events.length()").value(0))
+                .andExpect(jsonPath("$.services.length()").value(0))
+                .andExpect(jsonPath("$.summary.openingBalance").value(325))
+                .andExpect(jsonPath("$.summary.closingBalance").value(325));
+        perform(timeline(path, from, from), buyer).andExpect(status().isBadRequest());
+        perform(timeline(path, from, to), stranger).andExpect(status().isForbidden());
+        perform(timeline(path, from, to), null).andExpect(status().isUnauthorized());
+        perform(timeline(API + "/reports/owners/999999/wallet-timeline", from, to), staff)
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void reportsLegacyPurchaseWithoutInventingServiceHistory() throws Exception {
+        var staff = login("STAFF", "test-staff");
+        long owner = owner(staff, "legacy-wallet-report");
+        var buyer = login("OWNER", "legacy-wallet-report@example.test");
+        long pet = pet(staff, owner, "Legacy Report Pet");
+        long service = service(staff, "Legacy service", false);
+        String wallet = API + "/owners/" + owner + "/wallet";
+        long credit = id(call(post(wallet + "/top-ups"), staff, "legacy-credit", "{\"amount\":100}")
+                .andExpect(status().isOk()));
+        long paid = jdbc.queryForObject("""
+                INSERT INTO wallet_transactions(owner_id, kind, amount, currency, balance_after, actor_role, actor_id,
+                    service_id, service_name, pet_id, idempotency_key, request_signature, created_at)
+                VALUES (?, 'PAYMENT', 100, 'RUB', 0, 'OWNER', ?, ?, 'Legacy service', ?, 'legacy-paid', 'legacy-paid',
+                    TIMESTAMPTZ '2026-11-01 10:00:00+00') RETURNING id
+                """, Long.class, owner, Long.toString(owner), service, pet);
+        jdbc.update("UPDATE wallets SET balance = 0 WHERE owner_id = ?", owner);
+        jdbc.update("UPDATE wallet_transactions SET created_at = TIMESTAMPTZ '2026-11-01 09:00:00+00' WHERE id = ?", credit);
+        long refund = id(call(post(wallet + "/payments/" + paid + "/refunds"), staff, "legacy-return", "{\"amount\":25}")
+                .andExpect(status().isOk()));
+        jdbc.update("UPDATE wallet_transactions SET created_at = TIMESTAMPTZ '2026-11-01 12:00:00+00' WHERE id = ?", refund);
+        perform(timeline(API + "/reports/owners/" + owner + "/wallet-timeline",
+                "2026-11-01T11:00:00Z", "2026-11-01T13:00:00Z").param("format", "json"), buyer)
+                .andExpect(status().isOk()).andExpect(jsonPath("$.events.length()").value(1))
+                .andExpect(jsonPath("$.events[0].type").value("REFUND"))
+                .andExpect(jsonPath("$.services[0].paymentId").value(paid))
+                .andExpect(jsonPath("$.services[0].statusAtEnd").value("UNKNOWN"))
+                .andExpect(jsonPath("$.summary.closingBalance").value(25));
+    }
+
     private MockHttpServletRequestBuilder timeline(String path, String from, String to) {
         return get(path).param("from", from).param("to", to);
     }
