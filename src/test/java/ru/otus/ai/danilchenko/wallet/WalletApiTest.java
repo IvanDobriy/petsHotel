@@ -1,5 +1,7 @@
 package ru.otus.ai.danilchenko.wallet;
 
+// PetsHotel AI check: интеграционные тесты кошелька, включая неуспешную оплату
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.LocalDate;
@@ -168,6 +170,26 @@ class WalletApiTest {
                 () -> call(post(wallet + "/payments/" + payment + "/refunds"), staff, "return-two", "{\"amount\":60}"));
         assertThat(refunds).containsExactlyInAnyOrder(200, 409);
         perform(get(wallet), token).andExpect(jsonPath("$.balance").value(60));
+    }
+
+    @Test
+    void failedPaymentDoesNotCreateOrder() throws Exception {
+        var staff = login("STAFF", "test-staff");
+        long owner = owner(staff, "failed-pay");
+        var buyer = login("OWNER", "failed-pay@example.test");
+        long pet = pet(staff, owner, "Failed Pet");
+        long service = service(staff, "Failed Service", false);
+        String wallet = API + "/owners/" + owner + "/wallet";
+
+        call(post(wallet + "/payments"), buyer, "fail-key", payment(service, pet, null))
+                .andExpect(status().isConflict());
+        perform(get(wallet), buyer).andExpect(jsonPath("$.balance").value(0));
+        perform(get(API + "/owners/" + owner + "/service-orders"), buyer)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(0));
+        perform(get(wallet + "/transactions"), buyer)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(0));
     }
 
     @Test
