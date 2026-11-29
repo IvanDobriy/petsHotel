@@ -1,11 +1,12 @@
 # ADR-001: Идемпотентность денежных операций по ключу
 
 ## Статус
-Accepted
+Superseded by ADR-002
 
 Дата принятия: 2026-11-29  
 Участники: Команда petsHotel  
-Заметка: Согласовано после ревью; реализация существует.
+Заметка: Согласовано после ревью; реализация существует.  
+Заменён: [ADR-002-idempotency-redis.md](ADR-002-idempotency-redis.md) — переход на идемпотентность через Redis-кэш.
 
 ## Контекст
 Денежные операции (пополнение, оплата, возврат) выполняются через POST-запросы
@@ -84,6 +85,7 @@ Accepted
 Дополнительно: при росте таблицы `wallet_transactions` ввести очистку/архивацию старых ключей (например, старше N дней) — отдельная задача, не меняющая выбранный вариант.
 
 ## Ссылки
+- `docs/adr/ADR-002-idempotency-redis.md` (Supersedes ADR-001)
 - `src/main/java/ru/otus/ai/danilchenko/wallet/WalletService.java`
 - `src/main/java/ru/otus/ai/danilchenko/wallet/WalletRepository.java`
 - `src/main/java/ru/otus/ai/danilchenko/wallet/WalletSql.java`
