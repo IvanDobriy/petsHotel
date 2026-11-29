@@ -14,3 +14,5 @@
 Профиль `local` используется по умолчанию и подключается к `localhost:5432`. Профиль `docker` использует адрес сервиса `postgres:5432` по умолчанию и поддерживает переменные `SPRING_DATASOURCE_*`. Профиль `test` получает параметры отдельного контейнера PostgreSQL через `@ServiceConnection`.
 
 После запуска приложение доступно на порту 8080. Swagger UI расположен по пути `/swagger-ui.html`, спецификация OpenAPI — `/v3/api-docs`, состояние приложения — `/actuator/health`.
+
+Для проверки приложения целиком выполните `./gradlew build`. Testcontainers 1.20.4 использует версию Docker API, указанную в `src/test/resources/docker-java.properties`. Шрифты в runtime-образе нужны Apache POI для расчёта ширины колонок XLSX.

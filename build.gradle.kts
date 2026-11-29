@@ -18,6 +18,8 @@ repositories {
 }
 
 val mapstructVersion: String by project
+val lombokMapstructBindingVersion: String by project
+val poiVersion: String by project
 val lombokVersion: String by project
 val springdocVersion: String by project
 val testcontainersVersion: String by project
@@ -32,10 +34,11 @@ dependencies {
     runtimeOnly("org.flywaydb:flyway-database-postgresql")
     runtimeOnly("org.postgresql:postgresql")
     implementation("org.springdoc:springdoc-openapi-starter-webmvc-ui:$springdocVersion")
+    implementation("org.apache.poi:poi-ooxml:$poiVersion") // XLSX export for reports
     implementation("org.mapstruct:mapstruct:$mapstructVersion")
     compileOnly("org.projectlombok:lombok:$lombokVersion")
     annotationProcessor("org.projectlombok:lombok:$lombokVersion")
-    annotationProcessor("org.projectlombok:lombok-mapstruct-binding:0.2.0")
+    annotationProcessor("org.projectlombok:lombok-mapstruct-binding:$lombokMapstructBindingVersion")
     annotationProcessor("org.mapstruct:mapstruct-processor:$mapstructVersion")
 
     testImplementation("org.springframework.boot:spring-boot-starter-test")

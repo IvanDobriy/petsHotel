@@ -1,11 +1,11 @@
 package ru.otus.ai.danilchenko.user;
 
 import lombok.RequiredArgsConstructor;
-import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import ru.otus.ai.danilchenko.common.dto.PageResponse;
+import ru.otus.ai.danilchenko.common.exception.ConflictException;
 import ru.otus.ai.danilchenko.common.exception.NotFoundException;
 import ru.otus.ai.danilchenko.user.dto.UserRequest;
 import ru.otus.ai.danilchenko.user.dto.UserResponse;
@@ -54,7 +54,7 @@ public class UserService {
 
     private void requireAvailableEmail(String email) {
         if (repository.existsByEmail(email)) {
-            throw new DuplicateKeyException("Email already exists");
+            throw new ConflictException("Email already exists");
         }
     }
 }

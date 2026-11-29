@@ -9,6 +9,7 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -27,7 +28,8 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         Map<String, String> errors = new LinkedHashMap<>();
         ex.getBindingResult().getFieldErrors().forEach(error ->
                 errors.putIfAbsent(error.getField(), error.getDefaultMessage()));
-        return new ResponseEntity<>(error(status, "Validation failed", request, errors), headers, status);
+        return ResponseEntity.status(status).headers(headers).contentType(MediaType.APPLICATION_JSON)
+                .body(error(status, "Validation failed", request, errors));
     }
 
     @Override
@@ -36,14 +38,29 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         Map<String, String> errors = new LinkedHashMap<>();
         ex.getAllValidationResults().forEach(result -> result.getResolvableErrors().forEach(message ->
                 errors.putIfAbsent(result.getMethodParameter().getParameterName(), message.getDefaultMessage())));
-        return new ResponseEntity<>(error(status, "Validation failed", request, errors), headers, status);
+        return ResponseEntity.status(status).headers(headers).contentType(MediaType.APPLICATION_JSON)
+                .body(error(status, "Validation failed", request, errors));
     }
 
     @Override
     protected ResponseEntity<Object> createResponseEntity(Object body, HttpHeaders headers,
             HttpStatusCode status, WebRequest request) {
+        var responseHeaders = new HttpHeaders();
+        responseHeaders.putAll(headers);
+        responseHeaders.setContentType(MediaType.APPLICATION_JSON);
         return new ResponseEntity<>(error(status, HttpStatus.valueOf(status.value()).getReasonPhrase(),
-                request, Map.of()), headers, status);
+                request, Map.of()), responseHeaders, status);
+    }
+
+    @ExceptionHandler(ValidationException.class)
+    ResponseEntity<ErrorResponse> validation(ValidationException ex, WebRequest request) {
+        return ResponseEntity.badRequest().contentType(MediaType.APPLICATION_JSON)
+                .body(error(HttpStatus.BAD_REQUEST, ex.getMessage(), request, ex.fieldErrors()));
+    }
+
+    @ExceptionHandler(ConflictException.class)
+    ResponseEntity<ErrorResponse> conflict(ConflictException ex, WebRequest request) {
+        return response(HttpStatus.CONFLICT, ex.getMessage(), request);
     }
 
     @ExceptionHandler(NotFoundException.class)
@@ -53,7 +70,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
     @ExceptionHandler(DataIntegrityViolationException.class)
     ResponseEntity<ErrorResponse> conflict(DataIntegrityViolationException ex, WebRequest request) {
-        String message = ex instanceof DuplicateKeyException ? "Email already exists" : "Data integrity conflict";
+        String message = ex instanceof DuplicateKeyException ? "A unique value already exists" : "Data integrity conflict";
         return response(HttpStatus.CONFLICT, message, request);
     }
 
@@ -64,7 +81,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     }
 
     private ResponseEntity<ErrorResponse> response(HttpStatus status, String message, WebRequest request) {
-        return ResponseEntity.status(status).body(error(status, message, request, Map.of()));
+        return ResponseEntity.status(status).contentType(MediaType.APPLICATION_JSON).body(error(status, message, request, Map.of()));
     }
 
     private ErrorResponse error(HttpStatusCode status, String message, WebRequest request,
